@@ -183,3 +183,34 @@ export function clampChapterIndex(index: number): number {
 export function chapterAt(index: number): TourChapter {
   return TOUR_CHAPTERS[clampChapterIndex(index)];
 }
+
+/** Inputs that decide whether a clean web visit receives the one-time welcome. */
+export interface AutoTourGate {
+  fresh: boolean;
+  staticMode: boolean;
+  selftest: boolean;
+  /** Every directed query (including `?tour=0`) suppresses the automatic tour. */
+  paramCount: number;
+  /** A shared view/signature hash suppresses it; a bare `#` does not. */
+  hashLength: number;
+  hidden: boolean;
+  desktop: boolean;
+  seen: boolean;
+}
+
+/**
+ * The welcome auto-starts only on a clean, visible, unseen web visit.
+ * Pure so the policy is testable without a browser.
+ */
+export function shouldAutoTour(gate: AutoTourGate): boolean {
+  return (
+    !gate.fresh &&
+    !gate.staticMode &&
+    !gate.selftest &&
+    gate.paramCount === 0 &&
+    gate.hashLength <= 1 &&
+    !gate.hidden &&
+    !gate.desktop &&
+    !gate.seen
+  );
+}

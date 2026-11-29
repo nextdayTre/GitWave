@@ -16,7 +16,7 @@ import {
   setView,
 } from "./app.ts";
 import { installBridge } from "./bridge.ts";
-import { initDesktopBridge } from "./desktop.ts";
+import { initDesktopBridge, isDesktopRuntime } from "./desktop.ts";
 import { buildModel } from "./core/model.ts";
 import { decodeView, readFragment, shareFragment } from "./core/share.ts";
 import {
@@ -24,6 +24,7 @@ import {
   readSignatureFragment,
   signatureFragment,
 } from "./core/signature.ts";
+import { shouldAutoTour } from "./core/tour.ts";
 import { defaultView, focusFirstMatch, transportStep, validateView } from "./core/view.ts";
 import {
   loadAutosave,
@@ -65,6 +66,77 @@ const fresh = params.has("fresh");
 const staticMode = params.has("static");
 const phaseParam = Math.max(0, Math.min(100, Number(params.get("phase")) || 0));
 const selftest = params.has("selftest");
+
+const TOUR_SEEN_KEY = "gitwave:tour-seen";
+const TOUR_GRACE_MS = 1400;
+
+function hasSeenWelcomeTour() {
+  try {
+    return globalThis.localStorage?.getItem(TOUR_SEEN_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+function markWelcomeTourSeen() {
+  try {
+    globalThis.localStorage?.setItem(TOUR_SEEN_KEY, "1");
+  } catch {
+    /* storage is optional */
+  }
+}
+
+/**
+ * First-visit welcome on the clean web build only. A short grace period lets
+ * the page settle; any interaction, a shared link, a directed query, or a
+ * non-browser runtime cancels it. The pod is made visible first so the tour
+ * button stays discoverable after the tour restores the visitor's agent.
+ */
+function scheduleWelcomeTour() {
+  const auto = shouldAutoTour({
+    fresh,
+    staticMode,
+    selftest,
+    paramCount: [...params.keys()].length,
+    hashLength: location.hash.length,
+    hidden: document.hidden,
+    desktop: isDesktopRuntime(),
+    seen: hasSeenWelcomeTour(),
+  });
+  if (!auto) return;
+
+  let timer = 0;
+  const cleanup = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    window.removeEventListener("pointerdown", cancel, true);
+    window.removeEventListener("keydown", cancel, true);
+    window.removeEventListener("wheel", cancel, true);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+  const cancel = () => {
+    cleanup();
+    markWelcomeTourSeen();
+  };
+  const onVisibility = () => {
+    if (document.hidden) cancel();
+  };
+  const begin = () => {
+    cleanup();
+    if (!ctx.model || !ctx.view) return;
+    markWelcomeTourSeen();
+    setAgent({ visible: true });
+    startTour({ autoplay: true });
+  };
+
+  window.addEventListener("pointerdown", cancel, true);
+  window.addEventListener("keydown", cancel, true);
+  window.addEventListener("wheel", cancel, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", onVisibility);
+  timer = window.setTimeout(begin, TOUR_GRACE_MS);
+}
 
 let frameLoopRunning = false;
 let frameStart = 0;
@@ -501,7 +573,11 @@ try {
   if (params.has("menu")) document.getElementById("themeBtn")?.click();
   if (params.has("tour") && params.get("tour") !== "0") {
     const idx = Number(params.get("chapter")) || 0;
+    setAgent({ visible: true });
     startTour({ index: idx, autoplay: !staticMode });
+    markWelcomeTourSeen();
+  } else {
+    scheduleWelcomeTour();
   }
   if (selftest) runSelftest();
 

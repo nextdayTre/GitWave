@@ -4567,6 +4567,13 @@ function clampChapterIndex(index) {
 function chapterAt(index) {
 	return TOUR_CHAPTERS[clampChapterIndex(index)];
 }
+/**
+* The welcome auto-starts only on a clean, visible, unseen web visit.
+* Pure so the policy is testable without a browser.
+*/
+function shouldAutoTour(gate) {
+	return !gate.fresh && !gate.staticMode && !gate.selftest && gate.paramCount === 0 && gate.hashLength <= 1 && !gate.hidden && !gate.desktop && !gate.seen;
+}
 // src/app.ts
 /**
 * app.ts — the runtime context shared by every renderer.
@@ -13457,6 +13464,71 @@ var fresh = params.has("fresh");
 var staticMode = params.has("static");
 var phaseParam = Math.max(0, Math.min(100, Number(params.get("phase")) || 0));
 var selftest = params.has("selftest");
+var TOUR_SEEN_KEY = "gitwave:tour-seen";
+var TOUR_GRACE_MS = 1400;
+function hasSeenWelcomeTour() {
+	try {
+		return globalThis.localStorage?.getItem(TOUR_SEEN_KEY) === "1";
+	} catch {
+		return true;
+	}
+}
+function markWelcomeTourSeen() {
+	try {
+		globalThis.localStorage?.setItem(TOUR_SEEN_KEY, "1");
+	} catch {}
+}
+/**
+* First-visit welcome on the clean web build only. A short grace period lets
+* the page settle; any interaction, a shared link, a directed query, or a
+* non-browser runtime cancels it. The pod is made visible first so the tour
+* button stays discoverable after the tour restores the visitor's agent.
+*/
+function scheduleWelcomeTour() {
+	if (!shouldAutoTour({
+		fresh,
+		staticMode,
+		selftest,
+		paramCount: [...params.keys()].length,
+		hashLength: location.hash.length,
+		hidden: document.hidden,
+		desktop: isDesktopRuntime(),
+		seen: hasSeenWelcomeTour()
+	})) return;
+	let timer = 0;
+	const cleanup = () => {
+		if (timer) {
+			clearTimeout(timer);
+			timer = 0;
+		}
+		window.removeEventListener("pointerdown", cancel, true);
+		window.removeEventListener("keydown", cancel, true);
+		window.removeEventListener("wheel", cancel, true);
+		document.removeEventListener("visibilitychange", onVisibility);
+	};
+	const cancel = () => {
+		cleanup();
+		markWelcomeTourSeen();
+	};
+	const onVisibility = () => {
+		if (document.hidden) cancel();
+	};
+	const begin = () => {
+		cleanup();
+		if (!ctx.model || !ctx.view) return;
+		markWelcomeTourSeen();
+		setAgent({ visible: true });
+		startTour({ autoplay: true });
+	};
+	window.addEventListener("pointerdown", cancel, true);
+	window.addEventListener("keydown", cancel, true);
+	window.addEventListener("wheel", cancel, {
+		capture: true,
+		passive: true
+	});
+	document.addEventListener("visibilitychange", onVisibility);
+	timer = window.setTimeout(begin, TOUR_GRACE_MS);
+}
 var frameLoopRunning = false;
 var frameStart = 0;
 var frameLast = 0;
@@ -13834,10 +13906,15 @@ try {
 	document.body.dataset.ready = "true";
 	if (params.has("help")) openHelp();
 	if (params.has("menu")) document.getElementById("themeBtn")?.click();
-	if (params.has("tour") && params.get("tour") !== "0") startTour({
-		index: Number(params.get("chapter")) || 0,
-		autoplay: !staticMode
-	});
+	if (params.has("tour") && params.get("tour") !== "0") {
+		const idx = Number(params.get("chapter")) || 0;
+		setAgent({ visible: true });
+		startTour({
+			index: idx,
+			autoplay: !staticMode
+		});
+		markWelcomeTourSeen();
+	} else scheduleWelcomeTour();
 	if (selftest) runSelftest();
 	window.addEventListener("resize", () => {
 		clearTimeout(resizeTimer);
@@ -18000,7 +18077,8 @@ select:focus {
 
   <div class="header-actions">
     <button class="op agent-trigger" id="agentBtn" type="button" aria-pressed="false"
-            title="Toggle Floating Agent Oscillator avatar (A)">
+            aria-label="Toggle the agent oscillator; the welcome tour is inside"
+            title="Agent oscillator — open the pod; welcome tour inside (A)">
       <span class="agent-btn-dot" aria-hidden="true"></span>
       <span>agent</span>
     </button>

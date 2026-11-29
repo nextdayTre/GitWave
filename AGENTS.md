@@ -24,11 +24,13 @@ node tools/verify.mjs               # 60 headless checks + 17 screenshots
 ```
 
 Open **`gitwave.html`** directly. It works from `file://`; there is no server, no runtime
-dependency and no network call. `?fresh` disables autosave and hash mirroring.
-`?selftest=1` writes the geometry report to the hidden `#gitwave-selftest` node.
-`?static=1` freezes the 3D ambient motion (used by the screenshot verifier);
-`?spawn=<query>&name=<name>` (repeatable) previews the agent handoff by opening the rack
-with those filters.
+dependency and no network call. `?fresh` disables autosave, hash mirroring and the
+first-visit welcome tour. `?tour=1` starts the tour immediately; `?tour=0` only suppresses
+the automatic one. The tour auto-starts once per browser after a 1.4 s grace period on a
+clean web URL and leaves the agent pod visible afterward. `?selftest=1` writes the geometry
+report to the hidden `#gitwave-selftest` node. `?static=1` freezes the 3D ambient motion
+(used by the screenshot verifier); `?spawn=<query>&name=<name>` (repeatable) previews the
+agent handoff by opening the rack with those filters.
 
 ## The mental model
 

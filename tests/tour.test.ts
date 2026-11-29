@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TOUR_CHAPTERS, chapterAt, clampChapterIndex, initialTourState } from "../src/core/tour.ts";
+import {
+  TOUR_CHAPTERS,
+  chapterAt,
+  clampChapterIndex,
+  initialTourState,
+  shouldAutoTour,
+} from "../src/core/tour.ts";
 import { AGENT_ACTIVITIES, AGENT_FORMULAS } from "../src/core/agent.ts";
 
 const VALID_FORMULAS = new Set(AGENT_FORMULAS.map((f) => f.id));
@@ -34,4 +40,24 @@ test("tour: state defaults off (never autoplays) and clamps chapter indices", ()
   assert.equal(clampChapterIndex(999), TOUR_CHAPTERS.length - 1);
   assert.equal(chapterAt(0).id, "welcome");
   assert.equal(chapterAt(99).id, "handoff");
+});
+
+test("tour: the automatic welcome only opens on a clean, visible, unseen web visit", () => {
+  const base = {
+    fresh: false,
+    staticMode: false,
+    selftest: false,
+    paramCount: 0,
+    hashLength: 0,
+    hidden: false,
+    desktop: false,
+    seen: false,
+  };
+  assert.equal(shouldAutoTour(base), true);
+  for (const key of ["fresh", "staticMode", "selftest", "hidden", "desktop", "seen"] as const) {
+    assert.equal(shouldAutoTour({ ...base, [key]: true }), false, `${key} should suppress`);
+  }
+  assert.equal(shouldAutoTour({ ...base, paramCount: 1 }), false);
+  assert.equal(shouldAutoTour({ ...base, hashLength: 2 }), false);
+  assert.equal(shouldAutoTour({ ...base, hashLength: 1 }), true);
 });
