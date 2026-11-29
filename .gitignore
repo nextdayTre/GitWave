@@ -4,3 +4,6 @@ src-tauri/target/
 src-tauri/gen/
 .tmp-*/
 *.log
+
+# local reference screenshots (kept on disk, not in the repo)
+Screenshot *.png
