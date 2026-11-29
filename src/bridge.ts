@@ -467,6 +467,14 @@ export function createBridge() {
           return api.getAgent();
         case "openWorkingTreeDiff":
           return api.openWorkingTreeDiff(typeof p.file === "string" ? p.file : undefined);
+        case "openFilePreview":
+          return api.openFilePreview(
+            typeof p.path === "string"
+              ? p.path
+              : typeof p.filePath === "string"
+                ? p.filePath
+                : ""
+          );
         case "startTour":
           return api.startTour({
             index: typeof p.index === "number" ? p.index : 0,

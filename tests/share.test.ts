@@ -81,7 +81,24 @@ test("share: corrupt and foreign payloads are refused", () => {
 test("share: the fragment reader only accepts gw=", () => {
   assert.equal(readFragment("#gw=abc"), "abc");
   assert.equal(readFragment("gw=abc"), "abc");
+  assert.equal(readFragment("#gw=abc&ag=def"), "abc");
   assert.equal(readFragment("#bw=abc"), null);
   assert.equal(readFragment("#gw="), null);
   assert.equal(readFragment(""), null);
+});
+
+test("share: an agent signature rides after the view", () => {
+  const { model } = loadDemo();
+  const view = defaultView(model);
+  const viewFragment = shareFragment(view);
+  const signature = "ag=def";
+  const both = shareFragment(view, signature);
+  assert.equal(both, `${viewFragment}&ag=def`);
+  assert.ok(both.includes(encodeView(view)));
+  assert.ok(both.includes("ag=def"));
+  assert.equal(readFragment(`#${both}`), encodeView(view));
+  assert.equal(shareFragment(view, "#ag=def"), both);
+  assert.equal(shareFragment(view, null), viewFragment);
+  assert.equal(shareFragment(view, ""), viewFragment);
+  assert.equal(shareFragment(view, "#"), viewFragment);
 });

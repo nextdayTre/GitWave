@@ -41,7 +41,8 @@ let dragOffset = null;
 let customPos = null;
 let lastSig = "";
 
-function resolveAgentColor() {
+/** Resolve the current agent signature colour to a concrete theme hex. */
+export function resolveAgentColor() {
   const P = ctx.palette;
   const fallback = P ? P.agent : "currentColor";
   if (!P) return fallback;

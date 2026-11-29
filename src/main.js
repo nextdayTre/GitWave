@@ -19,6 +19,11 @@ import { installBridge } from "./bridge.ts";
 import { initDesktopBridge } from "./desktop.ts";
 import { buildModel } from "./core/model.ts";
 import { decodeView, readFragment, shareFragment } from "./core/share.ts";
+import {
+  decodeSignature,
+  readSignatureFragment,
+  signatureFragment,
+} from "./core/signature.ts";
 import { defaultView, focusFirstMatch, transportStep, validateView } from "./core/view.ts";
 import {
   loadAutosave,
@@ -48,6 +53,7 @@ import {
   initAgentPod,
   invalidateAgentPodSize,
   renderAgentPod,
+  resolveAgentColor,
   stepAgentPodClock,
 } from "./ui/agent-pod.js";
 import { renderTourCard, startTour } from "./ui/tour.js";
@@ -165,6 +171,17 @@ function boot() {
     ctx.agent = { ...ctx.agent, repo: doc.repo.name };
   }
   installDocument(doc, view);
+
+  const signature = readSignatureFragment(location.hash);
+  if (signature) {
+    const decoded = decodeSignature(signature);
+    if (decoded) {
+      setAgent({ ...decoded, visible: true, repo: doc.repo.name });
+      announce("agent signature applied");
+    } else {
+      announce("that agent signature could not be read");
+    }
+  }
   ctx.reducedMotion =
     typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -296,7 +313,8 @@ function scheduleHash() {
   hashTimer = setTimeout(() => {
     if (!ctx.view) return;
     try {
-      history.replaceState(null, "", `#${shareFragment(ctx.view)}`);
+      const signature = signatureFragment(ctx.agent, resolveAgentColor());
+      history.replaceState(null, "", `#${shareFragment(ctx.view, signature)}`);
     } catch {
       /* file:// in a locked-down browser — links still work when copied */
     }
@@ -502,10 +520,25 @@ try {
     }
   }
   window.addEventListener("hashchange", () => {
+    if (!ctx.model) return;
     const hash = readFragment(location.hash);
-    if (!hash || !ctx.model) return;
-    const decoded = decodeView(hash, ctx.model);
-    if (decoded) setView(decoded);
+    if (hash) {
+      const decoded = decodeView(hash, ctx.model);
+      if (decoded) setView(decoded);
+    }
+    const signature = readSignatureFragment(location.hash);
+    if (!signature) return;
+    const decodedAgent = decodeSignature(signature);
+    if (decodedAgent) {
+      setAgent({
+        ...decodedAgent,
+        visible: true,
+        repo: ctx.doc ? ctx.doc.repo.name : decodedAgent.repo,
+      });
+      announce("agent signature applied");
+    } else {
+      announce("that agent signature could not be read");
+    }
   });
 } catch (error) {
   const message = document.createElement("pre");

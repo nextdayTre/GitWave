@@ -33,8 +33,10 @@ import {
 } from "../core/view.ts";
 import { splitModules } from "../core/split.ts";
 import { shareFragment } from "../core/share.ts";
+import { signatureFragment } from "../core/signature.ts";
 import { THEME_LIST, THEMES } from "../core/theme.ts";
 import { drawDepth, liveWtPos, startDepthScan } from "../render/depth.js";
+import { resolveAgentColor } from "./agent-pod.js";
 import { focusPr } from "./tray.js";
 import { createKnob } from "./knobs.js";
 import { announce, copyText } from "./status.ts";
@@ -309,7 +311,8 @@ function saveDocument() {
 function copyLink() {
   if (!ctx.view) return;
   const base = location.href.split("#")[0];
-  copyText(`${base}#${shareFragment(ctx.view)}`, "view link copied");
+  const signature = signatureFragment(ctx.agent, resolveAgentColor());
+  copyText(`${base}#${shareFragment(ctx.view, signature)}`, "view + agent link copied");
 }
 
 function reloadDemo() {

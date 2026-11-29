@@ -84,6 +84,9 @@ export function startTour(opts = {}) {
       browserOpen: ctx.browserOpen,
       diffOpen: ctx.diffOpen,
       query: ctx.view.query,
+      /* The tour temporarily morphs the agent's identity; preserve the visitor's
+         own signature so their customized oscillator survives the performance. */
+      agent: { ...ctx.agent, params: { ...ctx.agent.params } },
     };
   }
   const startIndex = clampChapterIndex(typeof opts.index === "number" ? opts.index : 0);
@@ -118,11 +121,16 @@ export function stopTour(opts = {}) {
       query: restoreSnapshot.query,
     });
   }
+  const agentSnapshot = restoreSnapshot?.agent ?? null;
   restoreSnapshot = null;
-  setAgent({
-    activity: "idle",
-    task: "Tour finished — ready to explore with you",
-  });
+  if (agentSnapshot) {
+    setAgent(agentSnapshot);
+  } else {
+    setAgent({
+      activity: "idle",
+      task: "Tour finished — ready to explore with you",
+    });
+  }
   requestRender();
 }
 

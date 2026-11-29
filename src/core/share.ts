@@ -1,9 +1,12 @@
 /**
- * share.ts — the `#gw=` view codec.
+ * share.ts — the `#gw=` view codec, and the base64url primitive shared with
+ * the `ag=` agent-signature codec.
  *
  * A link carries the *view*, never the dataset: the receiving page must already
  * have the same document loaded (id match). Canonical links force
  * `motion.playing: false`, so a shared link can never autoplay the transport.
+ * An optional agent signature rides after the view as `&ag=...`; it never
+ * changes the view payload or its budget.
  */
 
 import type { Model, View } from "./types.ts";
@@ -55,14 +58,16 @@ export function canonicalView(view: View): CanonicalView {
   };
 }
 
-function base64UrlEncode(text: string): string {
+/** base64url without padding — the one alphabet both `gw=` and `ag=` use. */
+export function base64UrlEncode(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function base64UrlDecode(text: string): string {
+/** Inverse of `base64UrlEncode`; throws on malformed input (callers catch). */
+export function base64UrlDecode(text: string): string {
   let base64 = text.replace(/-/g, "+").replace(/_/g, "/");
   while (base64.length % 4) base64 += "=";
   const binary = atob(base64);
@@ -88,14 +93,26 @@ export function decodeView(text: string, model: Model): View | null {
   }
 }
 
-export function shareFragment(view: View): string {
-  return `${FRAGMENT_KEY}=${encodeView(view)}`;
+/**
+ * A canonical `#gw=` fragment, optionally followed by a signature fragment
+ * (`ag=...`). The signature may arrive with or without a leading `#`; it is
+ * appended verbatim after its own `&`, never double-prefixed.
+ */
+export function shareFragment(view: View, signature?: string | null): string {
+  const fragment = `${FRAGMENT_KEY}=${encodeView(view)}`;
+  const extra = (signature ?? "").trim().replace(/^#/, "");
+  return extra ? `${fragment}&${extra}` : fragment;
+}
+
+/** Read one hash parameter (the leading `#` is optional). */
+export function readHashParam(hash: string, key: string): string | null {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!raw) return null;
+  const payload = new URLSearchParams(raw).get(key);
+  return payload || null;
 }
 
 /** Pull the `gw=` payload out of a location.hash (null when absent/corrupt). */
 export function readFragment(hash: string): string | null {
-  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!raw.startsWith(`${FRAGMENT_KEY}=`)) return null;
-  const payload = raw.slice(FRAGMENT_KEY.length + 1);
-  return payload || null;
+  return readHashParam(hash, FRAGMENT_KEY);
 }
