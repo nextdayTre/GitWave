@@ -116,6 +116,16 @@
       <!-- Primary canvas viewport: Hero 3D wavetable (stage mode) or 2D multi-ref wave (2D mode) -->
       <div class="stage-viewport" id="stageViewport">
         <canvas id="wave" role="img" aria-label="GitWave wavetable canvas"></canvas>
+        <div class="stage-caption" id="stageCaption" role="status" aria-live="polite"
+             aria-atomic="true" data-tone="open" hidden>
+          <span class="stage-caption-dot" aria-hidden="true"></span>
+          <span class="stage-caption-verb" id="stageCaptionVerb"></span>
+          <span class="stage-caption-detail" id="stageCaptionDetail"></span>
+          <span class="stage-caption-track" aria-hidden="true">
+            <i class="stage-caption-fill" id="stageCaptionFill"></i>
+          </span>
+          <span class="stage-caption-pct" id="stageCaptionPct" aria-hidden="true"></span>
+        </div>
         <div class="stage-knobs" id="stageKnobs" hidden aria-label="3D wavetable controls"></div>
       </div>
 
@@ -302,12 +312,19 @@
       and pairs it with an <b>interactive 2D Commit Scope</b> aligned 1:1 with the 32-slot overview strip.
       Hover any peak for a commit breakdown, click/scrub to inspect in <code>01 // COMMIT</code>, or press
       <code>Space</code> to scan history with the LFO transport.</p>
+    <p><b>Stage gestures</b> play a Git verb as kinetic modulation on the 3D sheet:
+      <code>?gesture=clone</code>, <code>merge</code>, <code>pull</code>, <code>push</code>, <code>fetch</code>,
+      <code>rebase</code>, <code>branch</code>, <code>conflict</code>, <code>commit</code>. The chyron names
+      the verb, the phase and the elapsed progress. Add <code>&amp;at=0.4</code> to freeze a frame, or
+      <code>&amp;detail=…</code> for a subject. With live sync, the stage plays the verb it observes.</p>
   </div>
 
   <div id="helpAbout" role="tabpanel" aria-labelledby="helpTabAbout" hidden>
     <h2>about gitwave</h2>
     <p><b>Read-only by design.</b> Every gesture navigates, selects or filters. Action
-      buttons only copy a git command; nothing is executed and no network call is made.</p>
+      buttons only copy a git command; nothing is executed and no network call is made.
+      A <b>stage gesture</b> is the instrument's reading of a Git verb — a rehearsal you asked
+      for, or a delta the live watcher observed — never a Git write.</p>
     <p>Real commit churn, merge cadence and agent activity from the frozen `.gitwave`
       history drive every 3D wavetable slice, 2D register wave and tension vector.</p>
     <h3>the data</h3>

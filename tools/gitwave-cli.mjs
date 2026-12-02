@@ -12,11 +12,14 @@
  *   node tools/gitwave-cli.mjs tension [repoPath] [--gh]
  *   node tools/gitwave-cli.mjs compare <base> <head> [repoPath]
  *   node tools/gitwave-cli.mjs steer <method> [jsonParams]
+ *   node tools/gitwave-cli.mjs gestures
+ *   node tools/gitwave-cli.mjs gesture <id> [--detail "..."] [--at 0.4]
  *   node tools/gitwave-cli.mjs agent [--name X] [--color "#22d3ee"] [--formula lissajous] [--activity searching] [--task "..."]
  */
 
 import { resolve } from "node:path";
 import { buildModel, parseDoc } from "../src/core/model.ts";
+import { GESTURES, GESTURE_IDS, normalizeGestureId } from "../src/core/gesture.ts";
 import {
   commitDetailTool,
   compareRefsTool,
@@ -89,6 +92,9 @@ async function main() {
         "  tension [repoPath] [--gh]        Open PR / unmerged branch tension report",
         "  compare <base> <head> [repoPath] Compare two branches",
         "  steer <method> [jsonParams]      Drive an open `npm run live` browser tab",
+        "  gestures                         List the nine stage gesture verbs",
+        "  gesture <id> [--detail ...] [--at 0.4]",
+        "                                   Play a Git verb on the live stage",
         "  agent [--name ...] [--color ...] [--formula ...] [--activity ...] [--task ...]",
       ].join("\n")
     );
@@ -148,6 +154,33 @@ async function main() {
       if (!method) throw new Error("usage: steer <method> [jsonParams]");
       const params = positional[1] ? JSON.parse(positional[1]) : {};
       output = await postLive(method, params);
+      break;
+    }
+    case "gestures": {
+      output = {
+        gestures: GESTURES.map((gesture) => ({
+          id: gesture.id,
+          label: gesture.label,
+          verb: gesture.verb,
+          outcome: gesture.outcome,
+          tone: gesture.tone,
+          durationMs: gesture.durationMs,
+          physics: gesture.physics,
+        })),
+      };
+      break;
+    }
+    case "gesture": {
+      const id = normalizeGestureId(positional[0]);
+      if (!id) {
+        throw new Error(`usage: gesture <${GESTURE_IDS.join("|")}> [--detail "..."] [--at 0.4]`);
+      }
+      const params = {
+        id,
+        ...(typeof flags.detail === "string" ? { detail: flags.detail } : {}),
+        ...(flags.at != null ? { at: Number(flags.at) } : {}),
+      };
+      output = await postLive("playGesture", params);
       break;
     }
     case "agent": {

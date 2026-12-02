@@ -8,7 +8,7 @@ height is the slot's churn level (0–15); warmth is attention; an amber 2-D pad
 open-PR tension. Press 3D for the **fluid oscillator rack**: each saved filter is its own
 small 3D wavetable surface, with visual search and author/ref splits.
 
-- Version 0.4.0. Open: `gitwave.html` (no install, server or network; works from file://).
+- Version 0.6.0. Open: `gitwave.html` (no install, server or network; works from file://).
 - Default: 90-day window ending at the fixed demo snapshot 2026-11-01T18:00:00Z, theme
   `signal`, six refs, 168 commits, three open/draft PRs.
 - Read-only: every gesture changes the view; `copy show`/`copy log` only copy git commands.
@@ -22,14 +22,25 @@ small 3D wavetable surface, with visual search and author/ref splits.
   module or the find.
 - Agent spawn: `gitwave.html?spawn=author:maya&name=Maya` (repeatable) opens the rack with
   those filters; the first is active.
+- Stage gestures: nine Git verbs played as deterministic kinetic modulation on the 3D sheet
+  — `clone`, `fetch`, `pull`, `push`, `merge`, `rebase`, `branch`, `conflict`, `commit`.
+  `?gesture=<id>` plays one; `?static=1&gesture=<id>&at=0.4` freezes a frame; `?detail=...`
+  sets the chyron subject. A pure clock-free pose lands exactly neutral at the end; the
+  chyron uses theme tokens only. An observed live snapshot delta (new commits, merge, new
+  ref, ahead/behind change) plays the matching verb. Gestures are read-only narration and are
+  never encoded in `#gw=`.
 - Build: `npm install && npm run build` (Node >= 23.6, Vite, single-file output).
-- Test: `npm test` (79), `npm run typecheck`, `node tools/make-demo.mjs --check`,
-  `node tools/verify.mjs` (55 headless checks, 12 screenshots).
+- Test: `npm test` (120), `npm run typecheck`, `node tools/make-demo.mjs --check`,
+  `node tools/verify.mjs` (81 headless checks, 23 screenshots).
 - Data: `.gitwave` schema 1; view schema 1 (`depth`/`query`/`modules`/`rack` additive);
   link `#gw=` + base64url(view), never the data.
-- No `window.gitwave`, CLI or MCP yet. Do not claim them; the spawn URL is the preview.
-- Docs: README.md, docs/DESIGN.md (visual contract), docs/GIT-MODEL.md (mapping + schemas),
-  docs/DEMO.md (the fixture), AGENTS.md (rules for agents).
+- Agent surface: zero-network `window.gitwave` bridge (read tools, view steering, document
+  load, agent oscillator, stage gestures `playGesture`/`getGesture`/`listGestures`/
+  `stopGesture`), Node CLI (`tools/gitwave-cli.mjs`, commands `gestures` and `gesture`), and
+  zero-dependency MCP stdio server (`tools/mcp-server.mjs`, 9 tools). All read-only.
+- Docs: README.md, docs/DESIGN.md (visual contract), docs/STAGE-CHOREOGRAPHY.md (gesture
+  contract), docs/GIT-MODEL.md (mapping + schemas), docs/DEMO.md (the fixture), AGENTS.md
+  (rules for agents).
 - Invariants: document frozen; canvas and strip share one geometry; no ad-hoc colours;
   untrusted text via textContent; deterministic, UTC; no fetch/network/telemetry.
 - Non-goals: git writes, GitHub API in the app, telemetry, replacing the human instrument.

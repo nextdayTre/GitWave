@@ -298,6 +298,32 @@ does not remove features.
 The canvas redraws on dirty state only; the strip rebuilds 32 cells per change; the LFO at
 8/s is the highest redraw rate.
 
+### Stage gestures
+
+A Git verb can also be **played on the stage** as kinetic wave modulation: nine verbs
+(`clone`, `fetch`, `pull`, `push`, `merge`, `rebase`, `branch`, `conflict`, `commit`), each a
+short deterministic timeline of eight channels over the same wavetable. A gesture is started
+by an explicit request (`?gesture=`, the bridge, the CLI, MCP) or by an **observed** snapshot
+delta from the live watcher; it is never a fabricated progress bar. Full contract and the
+verb table: [STAGE-CHOREOGRAPHY.md](STAGE-CHOREOGRAPHY.md).
+
+- **The pose is pure.** `gesturePose(id, elapsedMs)` reads no clock and no randomness; the
+  caller owns `startedAt`, so `?static=1&gesture=…&at=0.42` reproduces a frame exactly.
+- **Every gesture lands neutral.** At `t = 1` every channel equals `NEUTRAL_POSE`; the surface
+  always recovers. The unit tests assert this channel by channel.
+- **Channels, not verbs, reach the renderer.** `unwind`, `shear`, `roll`, `fold`, `lift`,
+  `spread`, `breath`, `glow`, `split`, `ghost`, `ghostGap`, `beacon`, `drive`. `depth.js`
+  knows nothing about `merge`; it only applies numbers. With no gesture the values are
+  neutral and the render is byte-identical to the shipped stage (verified by screenshot hash).
+- **Tone is borrowed, never invented.** The chyron and beacon use `--ok`, `--open`, `--risk`,
+  `--agent` or `--review`; a gesture introduces no hue.
+- **The chyron is the accessible half.** It is a polite live region whose text changes only on
+  a phase boundary, so it announces three or four times per gesture, not once per frame.
+- **Reduced motion still shows the verb.** The chyron plays and the surface holds one
+  representative pose instead of animating; the feature is not removed.
+- **Not in the link.** Gestures are ephemeral and are not encoded in `#gw=`; a shared link
+  restores a view, never a performance.
+
 ---
 
 ## 10. Accessibility
@@ -337,3 +363,5 @@ The canvas redraws on dirty state only; the strip rebuilds 32 cells per change; 
 11. The 3D has no level axis, grid or churn labels; the 0–F grammar is the 2D register only.
 12. The 3D animates while open (ambient breath + travelling frame); `?static=1` freezes a
     representative phase for reproducible captures.
+13. Every gesture pose is bounded and lands exactly on `NEUTRAL_POSE` at `t = 1`; the
+    gesture core reads no wall clock and no randomness; the chyron uses theme tokens only.

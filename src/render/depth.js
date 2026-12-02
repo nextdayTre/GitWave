@@ -13,7 +13,7 @@
  * Pure 2D canvas, cached wavetable synthesis, zero libraries, zero hex literals.
  */
 
-import { ctx, getOscParams, setView } from "../app.ts";
+import { ctx, currentGesturePose, getOscParams, setView } from "../app.ts";
 import { slotAtX, slotGeometry, slotX } from "../core/geometry.ts";
 import { mergeMarkers } from "../core/refs.ts";
 import {
@@ -33,12 +33,29 @@ import { buildSpline, evalSpline } from "../core/spline.ts";
 import { hexToRgbFast, mixHex, rgba, rgbaMixRgb } from "../core/theme.ts";
 import { focusSlot, historyRange, wtPosOf, endMsAtWtPos } from "../core/view.ts";
 import { buildWavetable, sampleWavetableSlice } from "../core/wavetable.ts";
+import { renderStageCaption } from "../ui/caption.js";
 import { openDiffView } from "../ui/diff.js";
 import { shortSha } from "../ui/dom.js";
 
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const SWEEP_RATE = 0.085;
 const BREATH_RATE = 1.15;
+
+/** Gesture tones are semantic tokens, never new hues. */
+function gestureToneColor(P, tone) {
+  switch (tone) {
+    case "risk":
+      return P.risk;
+    case "ok":
+      return P.ok;
+    case "agent":
+      return P.agent;
+    case "review":
+      return P.review;
+    default:
+      return P.open;
+  }
+}
 
 /* Lightweight LRU cache for synthesized wavetables so 60fps rendering stays light */
 const tableCache = new Map();
@@ -401,11 +418,14 @@ function paintWavetable3D(g, table, proj, P, opts) {
     frontColor,
     backColor,
     playheadColor,
+    markerColor = playheadColor,
     playheadPos,
     showPlayhead = true,
     breathPhase = 0,
     breathAmp = 0.025,
     mode = "stage", // 'stage' | 'rack' | 'browser'
+    pose = null,
+    ghostGap = 0,
   } = opts;
 
   const D = table.sliceCount;
@@ -425,33 +445,53 @@ function paintWavetable3D(g, table, proj, P, opts) {
 
   ensureProjectionScratch(D * S, S);
   const sinPi = getSinPi(S);
-  const breathScale = 1 + 0.035 * Math.sin(breathPhase);
+  const breathScale = 1 + 0.035 * Math.sin(breathPhase) * (pose ? pose.breath : 1);
   const { xStretch, yStretch, zStretch, cy, sy, cp, sp, unitScale, cx, baseY: centerY, fov } = proj.params;
   const invS = 1 / Math.max(1, S - 1);
   const invD = D > 1 ? 1 / (D - 1) : 0;
   const doBreath = !table.empty && breathAmp > 0;
 
+  /* Gesture channels (neutral when no verb is playing) */
+  const poseShear = pose ? pose.shear : 0;
+  const poseRoll = pose ? pose.roll : 0;
+  const poseFold = pose ? pose.fold : 0;
+  const poseLift = pose ? pose.lift : 0;
+  const poseSplit = pose ? pose.split : 0;
+  /* Split folds each half about the seam; the two amplitudes are constants. */
+  const splitCos = Math.cos(poseSplit * 0.8);
+  const splitSin = Math.sin(poseSplit * 0.8);
+
   /* Pre-project every slice into flat Float32Arrays (zero heap allocations) */
   for (let i = 0; i < D; i++) {
     const zNorm = i * invD;
-    const zCoord = -1 + zNorm * 2;
+    const zCoord = -1 + zNorm * 2 + ghostGap;
     const uz = zCoord * zStretch;
-    const uzSy = uz * sy;
-    const uzCy = uz * cy;
+    const twist = poseRoll * zNorm;
+    const twCos = Math.cos(twist);
+    const twSin = Math.sin(twist);
+    const shear = poseShear * zNorm;
+    const foldK = 1 - poseFold * zNorm;
     const frame = table.frames[i];
     const rowOff = i * S;
     const zPhase = breathPhase + zNorm * 2.4;
 
     for (let s = 0; s < S; s++) {
       const u = s * invS;
-      const ux = (-1 + u * 2) * xStretch;
-      const rx = ux * cy + uzSy;
-      const rz = -ux * sy + uzCy;
+      const uRel = -1 + u * 2;
+      const seam = Math.max(-1, Math.min(1, (u - 0.5) * 7));
+      const side = u < 0.5 ? -1 : 1;
+      const rotCos = twCos * splitCos - side * twSin * splitSin;
+      const rotSin = twSin * splitCos + side * twCos * splitSin;
+      const ux = (uRel * rotCos + shear) * xStretch;
+      const uzLocal = uz + uRel * rotSin * 0.6;
+      const rx = ux * cy + uzLocal * sy;
+      const rz = -ux * sy + uzLocal * cy;
 
-      let yVal = frame[s] * breathScale;
+      let yVal = frame[s] * breathScale * foldK;
       if (doBreath) {
-        yVal += Math.sin(u * 12.566370614359172 + zPhase) * breathAmp * sinPi[s];
+        yVal += Math.sin(u * 12.566370614359172 + zPhase) * breathAmp * sinPi[s] * foldK;
       }
+      yVal += poseLift + poseSplit * seam * 0.18;
       const uy = yVal * yStretch;
       const screenUp = uy * cp + rz * sp;
       const camDepth = rz * cp - uy * sp;
@@ -470,15 +510,25 @@ function paintWavetable3D(g, table, proj, P, opts) {
   /* Project active playhead slice at exact continuous depth playheadPos in [0, 1] */
   const activeZ = clamp(playheadPos, 0, 1);
   const activeSliceValues = sampleWavetableSlice(table, activeZ, breathPhase, breathAmp);
-  const activeUz = (-1 + activeZ * 2) * zStretch;
-  const aUzSy = activeUz * sy;
-  const aUzCy = activeUz * cy;
+  const activeUz = (-1 + activeZ * 2 + ghostGap) * zStretch;
+  const aTwist = poseRoll * activeZ;
+  const aTwCos = Math.cos(aTwist);
+  const aTwSin = Math.sin(aTwist);
+  const aShear = poseShear * activeZ;
+  const aFold = 1 - poseFold * activeZ;
   for (let s = 0; s < S; s++) {
-    const ux = (-1 + s * invS * 2) * xStretch;
-    const rx = ux * cy + aUzSy;
-    const rz = -ux * sy + aUzCy;
+    const u = s * invS;
+    const uRel = -1 + u * 2;
+    const seam = Math.max(-1, Math.min(1, (u - 0.5) * 7));
+    const side = u < 0.5 ? -1 : 1;
+    const rotCos = aTwCos * splitCos - side * aTwSin * splitSin;
+    const rotSin = aTwSin * splitCos + side * aTwCos * splitSin;
+    const ux = (uRel * rotCos + aShear) * xStretch;
+    const uzLocal = activeUz + uRel * rotSin * 0.6;
+    const rx = ux * cy + uzLocal * sy;
+    const rz = -ux * sy + uzLocal * cy;
 
-    const uy = activeSliceValues[s] * yStretch;
+    const uy = (activeSliceValues[s] * aFold + poseLift + poseSplit * seam * 0.18) * yStretch;
     const screenUp = uy * cp + rz * sp;
     const camDepth = rz * cp - uy * sp;
     const p = fov / (fov + camDepth > 2.2 ? fov + camDepth : 2.2);
@@ -557,14 +607,14 @@ function paintWavetable3D(g, table, proj, P, opts) {
       const mbx = activeBaseX[idx];
       const mby = activeBaseY[idx];
       if (Number.isFinite(mpx) && Number.isFinite(mbx)) {
-        const dotYellow = mixHex(playheadColor, P.handle, 0.25);
-        const dotCore = mixHex(playheadColor, P.handle, 0.78);
+        const dotYellow = mixHex(markerColor, P.handle, 0.25);
+        const dotCore = mixHex(markerColor, P.handle, 0.78);
         const baseR = isStage ? 4.8 : 3.9;
         const sonarR = baseR + 3.5 + markerPulse * (isStage ? 11.5 : 8.5);
         const sonarAlpha = (1 - markerPulse * 0.82) * (markerOwned ? 0.78 : 0.36);
 
         /* Dashed vertical beacon drop-line to the zero-plane */
-        g.strokeStyle = rgba(playheadColor, markerOwned ? 0.72 : 0.32);
+        g.strokeStyle = rgba(markerColor, markerOwned ? 0.72 : 0.32);
         g.lineWidth = isStage ? 1.2 : 1;
         g.setLineDash([2.5, 2.5]);
         g.beginPath();
@@ -574,13 +624,13 @@ function paintWavetable3D(g, table, proj, P, opts) {
         g.setLineDash([]);
 
         /* Zero-plane anchor tick */
-        g.fillStyle = rgba(playheadColor, markerOwned ? 0.6 : 0.28);
+        g.fillStyle = rgba(markerColor, markerOwned ? 0.6 : 0.28);
         g.beginPath();
         g.arc(mbx, mby, isStage ? 2.2 : 1.7, 0, Math.PI * 2);
         g.fill();
 
         /* Expanding pulsing sonar ring */
-        g.strokeStyle = rgba(playheadColor, sonarAlpha);
+        g.strokeStyle = rgba(markerColor, sonarAlpha);
         g.lineWidth = isStage ? 1.8 : 1.4;
         g.beginPath();
         g.arc(mpx, mpy, sonarR, 0, Math.PI * 2);
@@ -590,7 +640,7 @@ function paintWavetable3D(g, table, proj, P, opts) {
           /* Additive yellow phosphor aura */
           g.save();
           g.globalCompositeOperation = "lighter";
-          g.fillStyle = rgba(playheadColor, 0.36 + 0.24 * (1 - markerPulse));
+          g.fillStyle = rgba(markerColor, 0.36 + 0.24 * (1 - markerPulse));
           g.beginPath();
           g.arc(mpx, mpy, baseR + 4.2 + markerPulse * 2.2, 0, Math.PI * 2);
           g.fill();
@@ -629,7 +679,7 @@ function paintWavetable3D(g, table, proj, P, opts) {
           const px = mpx - pillW * 0.5;
           const py = mpy - baseR - pillH - 7;
           g.fillStyle = rgba(P.bg, 0.86);
-          g.strokeStyle = rgba(playheadColor, 0.65);
+          g.strokeStyle = rgba(markerColor, 0.65);
           g.lineWidth = 0.9;
           g.beginPath();
           g.roundRect(px, py, pillW, pillH, 3);
@@ -656,6 +706,8 @@ function paintWavetable3D(g, table, proj, P, opts) {
 
   for (let i = D - 1; i >= 0; i--) {
     const zNorm = i * invD;
+    /* Unwind: the history materialises from the read head backwards. */
+    if (pose && i > 0 && zNorm > pose.unwind + 1e-6) continue;
     const foreWeight = 1 - zNorm;
     const zBlend = Math.pow(zNorm, 0.85);
     const sliceRgb = [
@@ -787,6 +839,7 @@ export function drawDepth(forceScope = false) {
   const stableCeiling = getCachedCeiling(model, view.span, view.query, shas);
   const frontColor = ctx.metric.color;
   const sp = ctx.stageParams;
+  const pose = currentGesturePose();
 
   const table = getCachedTable(
     model,
@@ -807,7 +860,7 @@ export function drawDepth(forceScope = false) {
   const morph = ctx.morph ?? 0;
   const wtPos = liveWtPos();
   /* z = 0 is front (newest / now), z = 1 is back (oldest) */
-  const playheadZ = 1 - wtPos;
+  const playheadZ = clamp(1 - wtPos + (pose ? pose.drive : 0), 0, 1);
   const breathPhase = morph * BREATH_RATE;
 
   g.clearRect(0, 0, w, h);
@@ -823,7 +876,7 @@ export function drawDepth(forceScope = false) {
     h * 0.5,
     Math.max(w, h) * 0.58
   );
-  glow.addColorStop(0, rgba(frontColor, 0.085));
+  glow.addColorStop(0, rgba(frontColor, 0.085 * (pose ? pose.glow : 1)));
   glow.addColorStop(0.55, rgba(P.stageGlow, 0.35));
   glow.addColorStop(1, rgba(P.bg, 0));
   g.fillStyle = glow;
@@ -832,7 +885,7 @@ export function drawDepth(forceScope = false) {
   const spread = 0.6 + sp.depth * 0.55;
   const proj = makeProjector(w, h, ctx.camera.yaw, ctx.camera.pitch, {
     xStretch: 1.24,
-    zStretch: 0.92 * spread,
+    zStretch: 0.92 * spread * (pose ? pose.spread : 1),
     yStretch: 0.42,
     fill: 0.45,
     centerYOffset: 0.02,
@@ -856,22 +909,61 @@ export function drawDepth(forceScope = false) {
     const ft = model.commitTimeBySha?.get(ctx.focusCommit.sha) ?? Date.parse(ctx.focusCommit.time);
     markerLabel = `${dateShort(ft)} · ${shortSha(ctx.focusCommit.sha, 6)}`;
   }
-  const markerPulse = 0.5 + 0.5 * Math.sin(morph * 4.4);
+
+  /* A gesture owns the beacon: it marks the slot the verb lands on. */
+  const beaconOn = Boolean(pose && pose.beacon > 0.05 && pose.beaconSlot >= 0);
+  let beaconSlot = markerSlot;
+  let beaconLabel = markerLabel;
+  if (beaconOn && ctx.hoverSlot < 0) {
+    beaconSlot = pose.beaconSlot;
+    beaconLabel = pose.verb;
+  }
+  const markerPulse = beaconOn
+    ? 0.5 + 0.5 * Math.sin(morph * 7.5 + pose.t * 9)
+    : 0.5 + 0.5 * Math.sin(morph * 4.4);
+  const beaconColor = beaconOn ? gestureToneColor(P, pose.tone) : P.open;
+
+  const drawGhost = () => {
+    if (!pose || pose.ghost <= 0.02) return;
+    g.save();
+    g.globalAlpha = pose.ghost * 0.5;
+    paintWavetable3D(g, table, proj, P, {
+      frontColor,
+      backColor: P.depth,
+      playheadColor: P.open,
+      playheadPos: playheadZ,
+      showPlayhead: false,
+      breathPhase,
+      breathAmp: 0.008,
+      mode: "stage",
+      pose,
+      ghostGap: pose.ghostGap,
+      markerSlot: -1,
+    });
+    g.restore();
+  };
+
+  /* A ghost in front is drawn over the sheet; one passing through is drawn under. */
+  if (pose && pose.ghostGap > 0) drawGhost();
 
   paintWavetable3D(g, table, proj, P, {
     frontColor,
     backColor: P.depth,
     playheadColor: P.open,
+    markerColor: beaconColor,
     playheadPos: playheadZ,
     showPlayhead: true,
     breathPhase,
-    breathAmp: 0.016,
+    breathAmp: 0.016 * (pose ? pose.breath : 1),
     mode: "stage",
-    markerSlot,
-    markerLabel,
+    pose,
+    markerSlot: beaconSlot,
+    markerLabel: beaconLabel,
     markerPulse,
     markerOwned: true,
   });
+
+  if (pose && pose.ghostGap <= 0) drawGhost();
 
   /* Compute exact live Git totals for the current read-head window */
   let winCommits = 0;
@@ -938,6 +1030,9 @@ export function drawDepth(forceScope = false) {
     );
     g.restore();
   }
+
+  /* The chyron is the accessible half of the gesture. */
+  renderStageCaption(pose);
 
   /* Redraw paired 2D commit scope only when its data, hover, focus, or size actually changed */
   drawActiveScope(forceScope);

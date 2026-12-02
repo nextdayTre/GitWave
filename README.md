@@ -40,6 +40,7 @@ from `file://`; the demo history is embedded.
 | **rack** | integration / branch / individual side by side, each a filter |
 | **split** | open a module, then `+author` / `+ref` to add its children |
 | **find** | a commit filter — `author:`, `ref:`, `pr:`, `agent`, `merged`, dates, text |
+| **stage gesture** | a Git verb (clone, merge, pull…) played as kinetic modulation on the 3D sheet |
 
 The questions it answers: **where am I in the versions, how much changed, what is waiting
 for attention, and where did *this* person or change touch the year?**
@@ -69,6 +70,37 @@ for attention, and where did *this* person or change touch the year?**
 
 Everything is **read-only**. `copy show`, `copy log` and `copy link` put text on the
 clipboard; nothing is executed and there is no network call.
+
+## Stage gestures
+
+The stage can also show what just *happened*. A Git verb is played on the 3D wavetable as a
+deterministic pose: `clone` unwinds the history into place, `fetch` lets a ghost surface stop
+short, `merge` folds the sheet in two and locks it, `conflict` holds the halves apart under a
+coral chyron. The chyron names the verb, the phase and the real elapsed progress, and a
+polite live region announces it once per phase.
+
+```
+gitwave.html?fresh&gesture=merge
+gitwave.html?fresh&static=1&gesture=clone&at=0.32
+```
+
+Nine verbs — `clone`, `fetch`, `pull`, `push`, `merge`, `rebase`, `branch`, `conflict`,
+`commit`. Each pose is pure and bounded, lands exactly neutral at the end, and reads no wall
+clock, so any frame can be frozen for a screenshot or a test. With the live companion or the
+desktop app, a snapshot delta that names a verb plays it automatically — a pull that lands, a
+push that empties the ahead count, a merge commit, a new branch.
+
+GitWave still never runs Git. An observed gesture **narrates** what already happened; an
+attended one (`?gesture=`, `window.gitwave.playGesture`, `gitwave-cli gesture`, MCP) is a
+rehearsal. Contract: [docs/STAGE-CHOREOGRAPHY.md](docs/STAGE-CHOREOGRAPHY.md).
+
+The preview is twelve frozen phases — six of `clone`, six of `merge`:
+
+![gesture motion](docs/gesture-motion.gif)
+
+| clone, 32 % | merge, 30 % | conflict, 62 % |
+|---|---|---|
+| ![clone](docs/screenshots/gesture-clone.png) | ![merge](docs/screenshots/gesture-merge.png) | ![conflict](docs/screenshots/gesture-conflict.png) |
 
 ## The demo
 
@@ -108,19 +140,20 @@ Node ≥ 23.6 for the build and tests (they use native TypeScript type-stripping
 
 ```powershell
 npm install
-npm test                     # 82 DOM-free unit tests
+npm test                     # 120 DOM-free unit tests
 npm run typecheck            # the DOM-free core
 npm run build                # src/ -> gitwave.html (single file)
 node tools/make-demo.mjs --check   # the fixture is current
-node tools/verify.mjs        # headless Chrome: 60 checks + 17 screenshots
+node tools/verify.mjs        # headless Chrome: 81 checks + 23 screenshots
 ```
 
 `tools/verify.mjs` reads the page's own hidden mirrors (`#gitwave-state`,
 `#gitwave-selftest`) without a driver, proves a `#gw=` link restores a view (including the
 3D and rack flags), asserts the strip is column-aligned to the curve (observed 0.01 px, in
-2D **and** the expanded 3D), checks the opening rack, the search count and the agent spawn,
-and captures all twelve documented screenshots (with `?static=1`, so the fluid surfaces are
-frozen at a representative phase and the captures stay reproducible).
+2D **and** the expanded 3D), checks the opening rack, the search count, the agent spawn and a
+pinned stage gesture, and captures all twenty-three documented screenshots (with `?static=1`,
+so the fluid surfaces are frozen at a representative phase and the captures stay
+reproducible).
 
 ## Where the truth lives
 

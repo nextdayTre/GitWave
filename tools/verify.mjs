@@ -268,6 +268,62 @@ if (agentState?.agent) {
   check("agent oscillator keeps color", agentState.agent.color === "#22d3ee", `color=${agentState.agent.color}`);
 }
 
+/* ---- 3c. stage gestures -------------------------------------------------- */
+
+const gestureRun = runChrome({
+  query:
+    "?fresh&static=1&gesture=merge&at=0.42&detail=feature%2Fx%20%E2%86%92%20main&selftest=1",
+  dump: true,
+});
+const gestureState = extractPre(gestureRun.html, "gitwave-state");
+const gestureSelf = extractPre(gestureRun.html, "gitwave-selftest");
+check("gesture state present", Boolean(gestureState?.gesture));
+if (gestureState?.gesture) {
+  check("gesture is the requested verb", gestureState.gesture.id === "merge", `id=${gestureState.gesture.id}`);
+  check(
+    "gesture reports a phase",
+    typeof gestureState.gesture.phase === "string" && gestureState.gesture.phase.length > 0,
+    `phase=${gestureState.gesture.phase}`
+  );
+  check(
+    "gesture progress is pinned",
+    Math.abs(gestureState.gesture.progress - 0.42) < 0.01,
+    `progress=${gestureState.gesture.progress}`
+  );
+  check(
+    "gesture carries the caller detail",
+    gestureState.gesture.detail === "feature/x → main",
+    `detail=${gestureState.gesture.detail}`
+  );
+  check("gesture opens the stage", gestureState.depth === true && gestureState.rack === false);
+}
+check(
+  "gesture chyron names the verb",
+  /id="stageCaptionVerb">merging</.test(gestureRun.html),
+  "verb span"
+);
+const gestureCaptionTag = (gestureRun.html.match(/<div class="stage-caption"[^>]*>/) ?? [""])[0];
+check(
+  "gesture chyron is visible with an aria label",
+  gestureCaptionTag.includes('aria-label="merging') && !/\shidden[\s>]/.test(gestureCaptionTag),
+  "caption node"
+);
+check(
+  "gesture preserves strip alignment",
+  gestureSelf?.ok === true && gestureSelf?.maxDelta <= 0.5,
+  `maxDelta=${gestureSelf?.maxDelta}`
+);
+
+const badGestureRun = runChrome({ query: "?fresh&static=1&gesture=nope&selftest=1", dump: true });
+const badGestureSelf = extractPre(badGestureRun.html, "gitwave-selftest");
+const badGestureState = extractPre(badGestureRun.html, "gitwave-state");
+check(
+  "unknown gesture is ignored without breaking boot",
+  badGestureSelf?.ok === true &&
+    badGestureState?.gesture === null &&
+    !/<pre style="padding: 24px/.test(badGestureRun.html)
+);
+
 /* ---- 4. screenshots ------------------------------------------------------ */
 
 mkdirSync(SHOTS, { recursive: true });
@@ -294,6 +350,9 @@ const shots = [
     "agent-pod.png",
     "?fresh&depth=1&static=1&agent=1&agentName=Antigravity&agentFormula=lissajous&agentColor=%2322d3ee&agentActivity=searching&agentTask=Tracing+local+%E2%86%94+GitHub+sync",
   ],
+  ["gesture-clone.png", "?fresh&static=1&gesture=clone&at=0.32"],
+  ["gesture-merge.png", "?fresh&static=1&gesture=merge&at=0.3"],
+  ["gesture-conflict.png", "?fresh&static=1&gesture=conflict&at=0.62"],
   ["tour.png", "?fresh&static=1&tour=1"],
 ];
 for (const [name, query] of shots) {

@@ -14,9 +14,11 @@ import {
   registerRender,
   setAgent,
   setView,
+  startGesture,
 } from "./app.ts";
 import { installBridge } from "./bridge.ts";
 import { initDesktopBridge, isDesktopRuntime } from "./desktop.ts";
+import { normalizeGestureId } from "./core/gesture.ts";
 import { buildModel } from "./core/model.ts";
 import { decodeView, readFragment, shareFragment } from "./core/share.ts";
 import {
@@ -66,6 +68,10 @@ const fresh = params.has("fresh");
 const staticMode = params.has("static");
 const phaseParam = Math.max(0, Math.min(100, Number(params.get("phase")) || 0));
 const selftest = params.has("selftest");
+const bootGesture = normalizeGestureId(params.get("gesture"));
+const gestureAtParam = params.has("at")
+  ? Math.max(0, Math.min(1, Number(params.get("at"))))
+  : null;
 
 const TOUR_SEEN_KEY = "gitwave:tour-seen";
 const TOUR_GRACE_MS = 1400;
@@ -186,6 +192,11 @@ function boot() {
   if (params.has("agents")) override.lens = { ...view.lens, agents: true };
   if (params.has("depth")) override.depth = params.get("depth") !== "0";
   if (params.has("rack")) override.rack = params.get("rack") !== "0";
+  /* A requested gesture is a stage event, so it opens the stage. */
+  if (bootGesture) {
+    override.depth = true;
+    if (!params.has("rack")) override.rack = false;
+  }
   if (params.get("query")) override.query = params.get("query");
   if (params.has("browser")) {
     ctx.browserOpen = params.get("browser") !== "0";
@@ -284,6 +295,7 @@ function needsFrameLoop() {
   const playing = Boolean(ctx.view?.motion.playing);
   if (playing) return true;
   if (staticMode || ctx.reducedMotion) return false;
+  if (ctx.gesture && ctx.gesture.frozenT === null && ctx.view?.depth) return true;
   const agentActive = ctx.agent.visible && !ctx.agent.minimized;
   return Boolean(ctx.view?.depth || agentActive);
 }
@@ -458,12 +470,6 @@ function renderAll() {
 
   if (ctx.treeOpen) renderTree();
 
-  if (mode === "diff") renderDiffView();
-  else if (mode === "rack") renderRack();
-  else if (mode === "browser") renderBrowserGrid();
-  else if (mode === "depth") drawDepth(true);
-  else drawWave();
-
   const expanded = mode === "depth";
   for (const id of ["backBtn", "splitAuthor", "splitRef"]) {
     const node = document.getElementById(id);
@@ -492,6 +498,17 @@ function renderAll() {
   if (staticMode && ctx.agent.visible && !ctx.agent.minimized) {
     stepAgentPodClock(ctx.morph);
   }
+
+  /* Draw last. The chrome above sets the stage's final height (the strip and
+   * the dock are flex siblings), and the canvas must be measured against the
+   * settled layout — otherwise the first paint happens at the wrong size and
+   * a later ResizeObserver corrects it. */
+  if (mode === "diff") renderDiffView();
+  else if (mode === "rack") renderRack();
+  else if (mode === "browser") renderBrowserGrid();
+  else if (mode === "depth") drawDepth(true);
+  else drawWave();
+
   syncControls(false);
   updateMirrors();
   ensureFrameLoop();
@@ -567,6 +584,13 @@ try {
   installBridge();
   registerRender(renderAll);
   renderAll();
+  if (bootGesture) {
+    startGesture(bootGesture, {
+      detail: params.get("detail") ?? "",
+      at: gestureAtParam,
+      frozen: staticMode || ctx.reducedMotion,
+    });
+  }
   initDesktopBridge();
   document.body.dataset.ready = "true";
   if (params.has("help")) openHelp();

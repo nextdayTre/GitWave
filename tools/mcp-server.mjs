@@ -25,6 +25,7 @@ import {
   tensionReportTool,
 } from "../src/core/tools.ts";
 import { AGENT_ACTIVITIES, AGENT_FORMULAS } from "../src/core/agent.ts";
+import { GESTURE_IDS } from "../src/core/gesture.ts";
 import {
   discoverLocalRepos,
   exportRepoSnapshot,
@@ -172,7 +173,7 @@ const TOOLS = [
   {
     name: "gitwave_steer_ui",
     description:
-      "Visually steer any open GitWave Live browser window (read-only view changes): switch mode (rack/stage/browser/2d/diff), load a local repo, search, focus a ref or commit, spawn custom oscillator rack modules, change theme, span, or WT POS time-travel.",
+      "Visually steer any open GitWave Live browser window (read-only view changes): switch mode (rack/stage/browser/2d/diff), load a local repo, search, focus a ref or commit, spawn custom oscillator rack modules, change theme, span, WT POS time-travel, or play a Git verb as a stage gesture.",
     inputSchema: {
       type: "object",
       properties: {
@@ -187,6 +188,16 @@ const TOOLS = [
         openBurnTray: { type: "boolean", description: "Open the live Burn Tray (working-tree uncommitted diffs)." },
         burnTrayFile: { type: "string", description: "Optional file path to isolate inside the Burn Tray diff view." },
         tour: { type: "string", enum: ["start", "stop", "next", "prev"], description: "Control the choreographed Welcome Tour." },
+        gesture: {
+          type: "string",
+          enum: [...GESTURE_IDS],
+          description:
+            "Play a Git verb on the 3D stage as kinetic wave modulation (clone, fetch, pull, push, merge, rebase, branch, conflict, commit). Read-only: it narrates a verb, it never runs Git.",
+        },
+        gestureDetail: {
+          type: "string",
+          description: "Optional short plain-text subject for the stage chyron (e.g. 'feature/x → main').",
+        },
         wtPos: { type: "number", description: "Time-travel wavetable position in [0..1]." },
         spawnRack: {
           type: "array",
@@ -365,6 +376,15 @@ async function handleToolCall(name, args = {}) {
         const map = { start: "startTour", stop: "stopTour", next: "nextTourStep", prev: "prevTourStep" };
         const m = map[args.tour];
         if (m) dispatched.push({ step: m, res: await sendLiveCommand(m, {}) });
+      }
+      if (typeof args.gesture === "string" && GESTURE_IDS.includes(args.gesture)) {
+        dispatched.push({
+          step: "playGesture",
+          res: await sendLiveCommand("playGesture", {
+            id: args.gesture,
+            ...(typeof args.gestureDetail === "string" ? { detail: args.gestureDetail } : {}),
+          }),
+        });
       }
       const reachable = dispatched.some((d) => d.res?.reachable);
       return {

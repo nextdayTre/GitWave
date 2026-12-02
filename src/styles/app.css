@@ -1105,6 +1105,129 @@ select:focus {
   padding: 5px 9px;
 }
 
+/* Git Operation Chyron — the stage's kinetic status line */
+.stage-caption {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(72%, 460px);
+  padding: 6px 10px 6px 9px;
+  background: color-mix(in srgb, var(--panel) 92%, var(--bg));
+  border: 1px solid var(--line-hi);
+  border-left: 2px solid var(--gc, var(--open));
+  border-radius: 6px;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--bg) 78%, transparent);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.stage-caption[hidden] {
+  display: none;
+}
+
+.stage-caption[data-tone="ok"] {
+  --gc: var(--ok);
+}
+.stage-caption[data-tone="open"] {
+  --gc: var(--open);
+}
+.stage-caption[data-tone="risk"] {
+  --gc: var(--risk);
+}
+.stage-caption[data-tone="agent"] {
+  --gc: var(--agent);
+}
+.stage-caption[data-tone="review"] {
+  --gc: var(--review);
+}
+
+.stage-caption-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--gc);
+  box-shadow: 0 0 10px var(--gc);
+  animation: caption-pulse 1.1s ease-in-out infinite;
+}
+
+.stage-caption-verb {
+  color: var(--gc);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.stage-caption-detail {
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-caption-track {
+  width: 56px;
+  height: 2px;
+  flex: none;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.stage-caption-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--gc);
+  transition: width 90ms linear;
+}
+
+.stage-caption-pct {
+  color: var(--gc);
+  font-variant-numeric: tabular-nums;
+  min-width: 26px;
+  text-align: right;
+}
+
+@keyframes caption-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-caption-dot {
+    animation: none;
+  }
+  .stage-caption-fill {
+    transition: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .stage-caption {
+    left: 10px;
+    bottom: 10px;
+    gap: 6px;
+    font-size: 9.5px;
+  }
+  .stage-caption-track {
+    width: 36px;
+  }
+}
+
 /* Paired 2D Interactive Commit Scope */
 .scope2d-wrap {
   flex: 0.72 1 0;

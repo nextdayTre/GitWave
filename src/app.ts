@@ -25,6 +25,8 @@ import { depthSlices } from "./core/depth.ts";
 import type { DepthSlice } from "./core/depth.ts";
 import { defaultAgentConfig, normalizeAgentPatch } from "./core/agent.ts";
 import type { AgentOscConfig, AgentOscPatch } from "./core/agent.ts";
+import { gestureDef, gesturePose } from "./core/gesture.ts";
+import type { GestureId, GesturePose } from "./core/gesture.ts";
 import { initialTourState } from "./core/tour.ts";
 import type { TourState } from "./core/tour.ts";
 import type { CommitFileChange, GitRef, Model, RepoDoc, View } from "./core/types.ts";
@@ -179,6 +181,20 @@ export interface CameraState {
   targetPitch: number;
 }
 
+/**
+ * One live gesture on the stage. The clock lives here, not in the renderer, so
+ * a capture can pin `frozenT` and the same frame reproduces exactly.
+ */
+export interface GestureRun {
+  id: GestureId;
+  /** `performance.now()` at ignition; ignored when `frozenT` is set. */
+  startedAt: number;
+  /** Plain-text subject for the chyron. */
+  detail: string;
+  /** Pinned normalized time for static captures and reduced motion. */
+  frozenT: number | null;
+}
+
 export interface AppContext {
   doc: RepoDoc | null;
   model: Model | null;
@@ -254,6 +270,8 @@ export interface AppContext {
   onLiveAction: ((action: { method: string; params?: Record<string, unknown> }) => void) | null;
   /** Choreographed Welcome Walkthrough state. */
   tour: TourState;
+  /** The Git verb currently playing on the stage, if any. */
+  gesture: GestureRun | null;
   render: () => void;
 }
 
@@ -309,6 +327,7 @@ export const ctx: AppContext = {
   loadingRepo: null,
   onLiveAction: null,
   tour: initialTourState(),
+  gesture: null,
   render: () => {},
 };
 
@@ -316,6 +335,60 @@ export function setAgent(patch: AgentOscPatch): AgentOscConfig {
   ctx.agent = normalizeAgentPatch(ctx.agent, patch);
   requestRender();
   return ctx.agent;
+}
+
+let gestureTimer: ReturnType<typeof setTimeout> | 0 = 0;
+
+/**
+ * Ignite a Git verb on the stage. Attended gestures animate for their full
+ * duration; `at` pins one frame (captures, tests, reduced motion), in which
+ * case the gesture stays until it is explicitly stopped.
+ */
+export function startGesture(
+  id: GestureId,
+  opts: { detail?: string; at?: number | null; frozen?: boolean } = {}
+): GestureRun {
+  const def = gestureDef(id);
+  const at =
+    typeof opts.at === "number" && Number.isFinite(opts.at)
+      ? Math.max(0, Math.min(1, opts.at))
+      : null;
+  clearTimeout(gestureTimer);
+  const run: GestureRun = {
+    id,
+    startedAt: typeof performance !== "undefined" ? performance.now() : 0,
+    detail: String(opts.detail ?? "").slice(0, 72),
+    frozenT: at ?? (opts.frozen || ctx.reducedMotion ? 0.55 : null),
+  };
+  ctx.gesture = run;
+  /* A capture pinned with `at` stays until stopped; every timed gesture clears. */
+  if (at === null) {
+    gestureTimer = setTimeout(() => {
+      if (ctx.gesture === run) {
+        ctx.gesture = null;
+        requestRender();
+      }
+    }, def.durationMs + 80);
+  }
+  requestRender();
+  return run;
+}
+
+export function stopGesture(): void {
+  clearTimeout(gestureTimer);
+  if (!ctx.gesture) return;
+  ctx.gesture = null;
+  requestRender();
+}
+
+/** The pose for the current instant; null when the stage is at rest. */
+export function currentGesturePose(): GesturePose | null {
+  const run = ctx.gesture;
+  if (!run) return null;
+  const def = gestureDef(run.id);
+  const elapsed =
+    run.frozenT !== null ? run.frozenT * def.durationMs : performance.now() - run.startedAt;
+  return gesturePose(run.id, elapsed, run.detail);
 }
 
 export function setLiveWorkspace(patch: {
@@ -492,10 +565,11 @@ export function refSlot(refId: string, k: number) {
 export function getState() {
   if (!ctx.doc || !ctx.model || !ctx.view || !ctx.window) return null;
   const view = ctx.view;
+  const pose = currentGesturePose();
   return {
     schemaVersion: 1,
     tool: "gitwave",
-    version: "0.5.0",
+    version: "0.6.0",
     repo: {
       id: ctx.doc.repo.id,
       name: ctx.doc.repo.name,
@@ -557,6 +631,16 @@ export function getState() {
       visible: ctx.agent.visible,
       liveConnected: ctx.agent.liveConnected,
     },
+    gesture: pose
+      ? {
+          id: pose.id,
+          phase: pose.phase,
+          progress: Number(pose.progress.toFixed(3)),
+          tone: pose.tone,
+          detail: pose.detail,
+          done: pose.done,
+        }
+      : null,
     hash: typeof location !== "undefined" ? location.hash : "",
   };
 }

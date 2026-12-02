@@ -8,16 +8,27 @@
 
 import {
   ctx,
+  currentGesturePose,
   getState,
   installDocument,
   requestRender,
   setAgent,
   setLiveWorkspace,
   setView,
+  startGesture,
+  stopGesture as haltGesture,
 } from "./app.ts";
 import type { LiveRepoSummary, LiveSyncState } from "./app.ts";
 import { AGENT_ACTIVITIES, AGENT_FORMULAS, normalizeAgentPatch } from "./core/agent.ts";
 import type { AgentOscPatch } from "./core/agent.ts";
+import {
+  GESTURES,
+  GESTURE_IDS,
+  detectGesture,
+  gestureDuration,
+  normalizeGestureId,
+} from "./core/gesture.ts";
+import type { GestureId, ObservedRepo } from "./core/gesture.ts";
 import { TOUR_CHAPTERS } from "./core/tour.ts";
 import { buildModel, parseDoc } from "./core/model.ts";
 import { THEME_IDS } from "./core/theme.ts";
@@ -63,6 +74,68 @@ const VALID_SPANS = new Set<string>(["7d", "30d", "90d", "all"]);
 const VALID_THEMES = new Set<string>(THEME_IDS);
 const VALID_MODES = new Set<string>(["rack", "stage", "browser", "2d", "diff"]);
 
+/** The snapshot shape the observed-gesture detector needs. */
+const observedStatic = new WeakMap<object, Omit<ObservedRepo, "ahead" | "behind">>();
+
+function observedRepo(): ObservedRepo | null {
+  if (!ctx.model || !ctx.doc) return null;
+  let base = observedStatic.get(ctx.doc);
+  if (!base) {
+    const doc = ctx.doc;
+    base = {
+      repoId: doc.repo.id,
+      shas: doc.commits.map((commit) => commit.sha),
+      mergeShas: doc.commits.filter((commit) => commit.merge).map((commit) => commit.sha),
+      refNames: doc.refs.map((ref) => ref.name),
+    };
+    observedStatic.set(ctx.doc, base);
+  }
+  return {
+    ...base,
+    ahead: ctx.liveSync?.summary?.totalAhead ?? 0,
+    behind: ctx.liveSync?.summary?.totalBehind ?? 0,
+  };
+}
+
+function signatureOf(repo: ObservedRepo): string {
+  const first = repo.shas.length ? repo.shas[0] : "";
+  const last = repo.shas.length ? repo.shas[repo.shas.length - 1] : "";
+  return [
+    repo.repoId,
+    repo.shas.length,
+    first,
+    last,
+    repo.mergeShas.length,
+    repo.refNames.length,
+    repo.ahead,
+    repo.behind,
+  ].join("|");
+}
+
+function stageIsVisible(): boolean {
+  const view = ctx.view;
+  return Boolean(view && view.depth && !view.rack && !ctx.browserOpen && !ctx.diffOpen);
+}
+
+/**
+ * Narrate a verb Git already performed. This is the read-only half of the
+ * gesture system: it never runs a Git command, it only names the delta the
+ * live snapshot watcher just saw.
+ *
+ * `liveAttached` suppresses the first attach of the live companion — connecting
+ * to a repo is a connection, not a clone, and the demo shell is not a previous
+ * repository.
+ */
+function observe(before: ObservedRepo | null, liveAttached: boolean): GestureId | null {
+  if (!before || !liveAttached || !stageIsVisible()) return null;
+  const next = observedRepo();
+  if (!next || signatureOf(before) === signatureOf(next)) return null;
+  const signal = detectGesture(before, next);
+  if (!signal) return null;
+  startGesture(signal.id, { detail: signal.detail });
+  return signal.id;
+}
+
 export function createBridge() {
   const api = {
     schemaVersion: 1,
@@ -74,6 +147,7 @@ export function createBridge() {
       "steer",
       "loadDocument",
       "agentOscillator",
+      "gesture",
     ] as const,
 
     getState(): BridgeEnvelope {
@@ -289,6 +363,62 @@ export function createBridge() {
       return ok(AGENT_ACTIVITIES);
     },
 
+    /* ---- Stage gesture API (the Git verb vocabulary) ---------------------- */
+
+    listGestures(): BridgeEnvelope {
+      return ok(
+        GESTURES.map((gesture) => ({
+          id: gesture.id,
+          label: gesture.label,
+          verb: gesture.verb,
+          outcome: gesture.outcome,
+          physics: gesture.physics,
+          tone: gesture.tone,
+          durationMs: gesture.durationMs,
+          phases: gesture.phases.map((phase) => phase.id),
+        }))
+      );
+    },
+
+    playGesture(id: string, opts?: { detail?: string; at?: number | null }): BridgeEnvelope {
+      if (!ctx.view || !ctx.model) return fail("NOT_READY", "no repository loaded");
+      const gestureId = normalizeGestureId(id);
+      if (!gestureId) {
+        return fail("INVALID_GESTURE", `gesture must be one of: ${GESTURE_IDS.join(", ")}`);
+      }
+      if (!stageIsVisible()) setUiMode("stage");
+      const at = typeof opts?.at === "number" && Number.isFinite(opts.at) ? opts.at : null;
+      const run = startGesture(gestureId, {
+        detail: typeof opts?.detail === "string" ? opts.detail : "",
+        at,
+      });
+      return ok({
+        gesture: run.id,
+        detail: run.detail,
+        durationMs: gestureDuration(gestureId),
+        frozen: run.frozenT !== null,
+      });
+    },
+
+    getGesture(): BridgeEnvelope {
+      const pose = currentGesturePose();
+      if (!pose) return ok(null);
+      return ok({
+        id: pose.id,
+        phase: pose.phase,
+        verb: pose.verb,
+        detail: pose.detail,
+        progress: Number(pose.progress.toFixed(3)),
+        tone: pose.tone,
+        done: pose.done,
+      });
+    },
+
+    stopGesture(): BridgeEnvelope {
+      haltGesture();
+      return ok({ gesture: null });
+    },
+
     /* ---- Live Workspace (Burn Tray + Cartridge Shelf) & Welcome Tour ----- */
 
     /**
@@ -305,6 +435,8 @@ export function createBridge() {
       announceText?: string;
     }): BridgeEnvelope {
       const p = payload ?? {};
+      const before = observedRepo();
+      const liveAttached = ctx.liveSync !== null;
       if ("sync" in p) ctx.liveSync = p.sync ?? null;
       if (Array.isArray(p.repos)) ctx.liveRepos = p.repos;
       if ("onAction" in p) ctx.onLiveAction = p.onAction ?? null;
@@ -347,12 +479,14 @@ export function createBridge() {
         ctx.agent = normalizeAgentPatch(ctx.agent, p.agent);
       }
 
+      const observed = observe(before, liveAttached);
       requestRender();
       if (p.announceText) announce(p.announceText);
       return ok({
         repo: ctx.doc?.repo.name ?? null,
         syncState: ctx.liveSync?.syncState ?? null,
         repoCount: ctx.liveRepos.length,
+        observedGesture: observed,
       });
     },
 
@@ -361,12 +495,16 @@ export function createBridge() {
       repos?: LiveRepoSummary[];
       onAction?: ((action: { method: string; params?: Record<string, unknown> }) => void) | null;
     }): BridgeEnvelope {
+      const before = observedRepo();
+      const liveAttached = ctx.liveSync !== null;
       setLiveWorkspace(patch ?? {});
+      const observed = observe(before, liveAttached);
       return ok({
         repo: ctx.liveSync?.repoName ?? null,
         syncState: ctx.liveSync?.syncState ?? null,
         dirtyCount: ctx.liveSync?.workingTree?.dirtyCount ?? 0,
         repoCount: ctx.liveRepos.length,
+        observedGesture: observed,
       });
     },
 
@@ -465,6 +603,17 @@ export function createBridge() {
           return api.setAgent(p as AgentOscPatch);
         case "getAgent":
           return api.getAgent();
+        case "listGestures":
+          return api.listGestures();
+        case "playGesture":
+          return api.playGesture(String(p.gesture ?? p.id ?? ""), {
+            detail: typeof p.detail === "string" ? p.detail : "",
+            at: typeof p.at === "number" ? p.at : null,
+          });
+        case "getGesture":
+          return api.getGesture();
+        case "stopGesture":
+          return api.stopGesture();
         case "openWorkingTreeDiff":
           return api.openWorkingTreeDiff(typeof p.file === "string" ? p.file : undefined);
         case "openFilePreview":
