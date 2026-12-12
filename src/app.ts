@@ -128,6 +128,32 @@ export interface LiveRepoSummary {
   };
 }
 
+export interface LivePagesState {
+  repoPath: string;
+  loading?: boolean;
+  available?: boolean;
+  enabled?: boolean;
+  owner?: string;
+  repo?: string;
+  htmlUrl?: string | null;
+  cname?: string | null;
+  buildType?: string;
+  branch?: string | null;
+  path?: string | null;
+  status?: string | null;
+  updatedAt?: string | null;
+  reason?: string;
+  error?: string;
+}
+
+export interface SyncPanelState {
+  open: boolean;
+  busy: boolean;
+  lastOk: boolean | null;
+  lastMessage: string;
+  lastRepoPath: string;
+}
+
 export interface Wave {
   ref: GitRef;
   points: WavePoint[];
@@ -262,6 +288,10 @@ export interface AppContext {
   agent: AgentOscConfig;
   /** Live Local ↔ GitHub sync radar state (populated by live companion or bridge). */
   liveSync: LiveSyncState | null;
+  /** Live GitHub Pages deployment status for the active repo (desktop only). */
+  livePages: LivePagesState | null;
+  /** Quick Sync popover UI state (desktop only). */
+  syncPanel: SyncPanelState;
   /** Discovered local Git repositories ("Cartridge Shelf"). */
   liveRepos: LiveRepoSummary[];
   /** Path of a repository currently being switched to (for subtle visual pending state). */
@@ -323,6 +353,8 @@ export const ctx: AppContext = {
   errors: 0,
   agent: defaultAgentConfig(),
   liveSync: null,
+  livePages: null,
+  syncPanel: { open: false, busy: false, lastOk: null, lastMessage: "", lastRepoPath: "" },
   liveRepos: [],
   loadingRepo: null,
   onLiveAction: null,

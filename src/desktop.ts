@@ -3,13 +3,16 @@
  *
  * When running inside standalone `gitwave.html` in a regular browser,
  * `window.__TAURI__` is undefined and this module is a clean no-op (zero
- * `fetch()`, zero URLs, 100% offline compliant).
+ * network calls, zero URLs, 100% offline compliant).
  *
  * When running inside the cross-platform Tauri 2 desktop app (Windows / macOS /
  * Linux), it binds GitWave directly to native Rust IPC commands (`discover_repos`,
  * `load_repo_snapshot`, `read_repo_file`, `pick_workspace_folder`) and listens
  * for live Agent Bridge events emitted by Tauri's built-in local bridge.
  */
+
+import { ctx, requestRender, setAgent, startGesture } from "./app.ts";
+import { normalizeGestureId } from "./core/gesture.ts";
 
 interface TauriCore {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -96,6 +99,126 @@ export function initDesktopBridge(): void {
       return;
     }
 
+    if (action.method === "openExternal") {
+      const url = typeof params.url === "string" ? params.url : "";
+      if (!url) return;
+      try {
+        await invoke("open_external_url", { url });
+      } catch (err) {
+        ctx.syncPanel.lastOk = false;
+        ctx.syncPanel.lastMessage = err instanceof Error ? err.message : String(err);
+        requestRender();
+      }
+      return;
+    }
+
+    if (action.method === "getPagesStatus") {
+      const target = activeRepoPath;
+      if (!target) return;
+      ctx.livePages = { repoPath: target, loading: true };
+      requestRender();
+      try {
+        const res = await invoke<Record<string, unknown>>("get_pages_status", {
+          repoPath: target,
+        });
+        if (target !== activeRepoPath) return;
+        ctx.livePages = {
+          ...(res as Record<string, unknown>),
+          repoPath: target,
+          loading: false,
+        };
+        requestRender();
+      } catch (err) {
+        if (target !== activeRepoPath) return;
+        ctx.livePages = {
+          repoPath: target,
+          loading: false,
+          available: false,
+          reason: "error",
+          error: err instanceof Error ? err.message : String(err),
+        };
+        requestRender();
+      }
+      return;
+    }
+
+    if (action.method === "syncAction") {
+      const target = activeRepoPath;
+      if (!target || ctx.syncPanel.busy) return;
+      const mode = typeof params.mode === "string" ? params.mode : "fetch";
+      const message = typeof params.message === "string" ? params.message : null;
+      const repoName = ctx.liveSync?.repoName ?? "repo";
+
+      ctx.syncPanel.busy = true;
+      ctx.syncPanel.lastOk = null;
+      ctx.syncPanel.lastMessage =
+        mode === "commit-push"
+          ? "Staging, committing & pushing…"
+          : mode === "push"
+            ? "Pushing to origin…"
+            : mode === "pull"
+              ? "Pulling from origin…"
+              : "Fetching origin…";
+      ctx.syncPanel.lastRepoPath = target;
+      setAgent({
+        activity: mode === "push" || mode === "commit-push" ? "pushing" : "syncing",
+        task: `${mode} ${repoName}`,
+      });
+      requestRender();
+
+      try {
+        const res = await invoke<{
+          ok?: boolean;
+          pushed?: boolean;
+          branch?: string;
+          gesture?: string;
+          message?: string;
+        }>("git_sync_action", {
+          repoPath: target,
+          mode,
+          message,
+        });
+
+        const gestureId = normalizeGestureId(res.gesture ?? null);
+        if (gestureId) {
+          startGesture(gestureId, { detail: res.message || `${repoName} (${res.branch ?? ""})` });
+        }
+
+        ctx.syncPanel.busy = false;
+        ctx.syncPanel.lastOk = Boolean(res.ok);
+        ctx.syncPanel.lastMessage = res.message ?? (res.ok ? "Synced" : "Sync failed");
+        ctx.syncPanel.lastRepoPath = target;
+        setAgent({
+          activity: "idle",
+          task: ctx.syncPanel.lastMessage,
+        });
+
+        /* Refresh repository list LEDs and active snapshot in parallel */
+        try {
+          const repos = await invoke<unknown[]>("discover_repos", {});
+          if (Array.isArray(repos)) cachedRepos = repos;
+        } catch {
+          /* non-fatal */
+        }
+        await handleAction({ method: "refresh" });
+
+        /* Re-check GitHub Pages status after pushing */
+        if (res.pushed && target === activeRepoPath) {
+          void handleAction({ method: "getPagesStatus" });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ctx.syncPanel.busy = false;
+        ctx.syncPanel.lastOk = false;
+        ctx.syncPanel.lastMessage = msg;
+        ctx.syncPanel.lastRepoPath = target;
+        startGesture("conflict", { detail: msg });
+        setAgent({ activity: "idle", task: "Sync error" });
+        requestRender();
+      }
+      return;
+    }
+
     if (action.method === "loadRepo" || action.method === "refresh") {
       const mySeq = ++loadSeq;
       const target =
@@ -103,6 +226,13 @@ export function initDesktopBridge(): void {
           ? params.path
           : activeRepoPath;
       if (!target) return;
+      if (action.method === "loadRepo" && target !== activeRepoPath) {
+        ctx.livePages = null;
+        if (ctx.syncPanel.lastRepoPath !== target) {
+          ctx.syncPanel.lastOk = null;
+          ctx.syncPanel.lastMessage = "";
+        }
+      }
       try {
         const res = await invoke<{
           unborn?: boolean;

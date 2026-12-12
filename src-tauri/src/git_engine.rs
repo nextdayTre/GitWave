@@ -1324,3 +1324,375 @@ pub fn read_repo_file_safe(repo_path: &Path, rel_path: &str) -> Result<Value, St
         "content": text
     }))
 }
+
+fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, (bool, String)> {
+    let mut cmd = Command::new("gh");
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => return Err((true, format!("gh unavailable: {e}"))),
+    };
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let msg = if !stderr.is_empty() { stderr } else { stdout };
+        return Err((false, msg));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn parse_github_owner_repo(remote_url: &str) -> Option<(String, String)> {
+    let trimmed = remote_url.trim().trim_end_matches('/');
+    let path_part = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(idx) = trimmed.find("github.com/") {
+        &trimmed[idx + "github.com/".len()..]
+    } else {
+        return None;
+    };
+    let clean = path_part.strip_suffix(".git").unwrap_or(path_part);
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+pub fn get_pages_status(repo_path: &Path) -> Value {
+    let Some(remote_url) = read_origin_url_fast(repo_path) else {
+        return json!({ "available": false, "reason": "no-remote" });
+    };
+    let Some((owner, repo)) = parse_github_owner_repo(&remote_url) else {
+        return json!({ "available": false, "reason": "not-github" });
+    };
+
+    let endpoint = format!("repos/{owner}/{repo}/pages");
+    match run_gh(repo_path, &["api", &endpoint]) {
+        Ok(raw) => {
+            let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+            let html_url = parsed["html_url"].as_str().map(|s| s.to_string());
+            let cname = parsed["cname"].as_str().map(|s| s.to_string());
+            let build_type = parsed["build_type"].as_str().unwrap_or("legacy").to_string();
+            let branch = parsed["source"]["branch"].as_str().map(|s| s.to_string());
+            let path = parsed["source"]["path"].as_str().map(|s| s.to_string());
+            let mut status = parsed["status"].as_str().map(|s| s.to_string());
+            let mut updated_at: Option<String> = None;
+
+            // Check latest build for fresher status/timestamp when available
+            let builds_ep = format!("repos/{owner}/{repo}/pages/builds/latest");
+            if let Ok(build_raw) = run_gh(repo_path, &["api", &builds_ep]) {
+                if let Ok(build_json) = serde_json::from_str::<Value>(&build_raw) {
+                    if let Some(st) = build_json["status"].as_str() {
+                        if !st.is_empty() {
+                            status = Some(st.to_string());
+                        }
+                    }
+                    if let Some(ts) = build_json["updated_at"].as_str() {
+                        updated_at = Some(ts.to_string());
+                    }
+                }
+            }
+
+            let effective_status = status.unwrap_or_else(|| {
+                if html_url.is_some() {
+                    "built".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            });
+
+            json!({
+                "available": true,
+                "enabled": true,
+                "owner": owner,
+                "repo": repo,
+                "htmlUrl": html_url,
+                "cname": cname,
+                "buildType": build_type,
+                "branch": branch,
+                "path": path,
+                "status": effective_status,
+                "updatedAt": updated_at
+            })
+        }
+        Err((missing_bin, err_msg)) => {
+            if missing_bin {
+                return json!({
+                    "available": false,
+                    "reason": "gh-missing",
+                    "owner": owner,
+                    "repo": repo
+                });
+            }
+            let lower = err_msg.to_lowercase();
+            if lower.contains("404") || lower.contains("not found") {
+                return json!({
+                    "available": true,
+                    "enabled": false,
+                    "owner": owner,
+                    "repo": repo
+                });
+            }
+            if lower.contains("auth") || lower.contains("401") || lower.contains("logged") {
+                return json!({
+                    "available": false,
+                    "reason": "gh-unauthenticated",
+                    "owner": owner,
+                    "repo": repo
+                });
+            }
+            json!({
+                "available": false,
+                "reason": "error",
+                "error": err_msg,
+                "owner": owner,
+                "repo": repo
+            })
+        }
+    }
+}
+
+pub fn git_sync_action(repo_path: &Path, mode: &str, message: Option<&str>) -> Result<Value, String> {
+    if !repo_path.join(".git").exists() {
+        return Err("not a git repository".to_string());
+    }
+
+    let status_out = run_git(repo_path, &["status", "--porcelain=v2", "--branch"])?;
+    let mut head_ref = "(detached)".to_string();
+    let mut upstream: Option<String> = None;
+    let mut dirty_count: u64 = 0;
+    let mut conflicted: u64 = 0;
+
+    for line in status_out.lines() {
+        if let Some(h) = line.strip_prefix("# branch.head ") {
+            let t = h.trim();
+            if !t.is_empty() {
+                head_ref = t.to_string();
+            }
+        } else if let Some(u) = line.strip_prefix("# branch.upstream ") {
+            let t = u.trim();
+            if !t.is_empty() {
+                upstream = Some(t.to_string());
+            }
+        } else if line.starts_with("u ") {
+            conflicted += 1;
+            dirty_count += 1;
+        } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("? ") {
+            dirty_count += 1;
+        }
+    }
+
+    if conflicted > 0 && mode != "fetch" {
+        return Ok(json!({
+            "ok": false,
+            "conflict": true,
+            "action": mode,
+            "branch": head_ref,
+            "gesture": "conflict",
+            "message": "Resolve merge conflicts before syncing."
+        }));
+    }
+
+    match mode {
+        "fetch" => {
+            run_git(repo_path, &["fetch", "--prune"])?;
+            Ok(json!({
+                "ok": true,
+                "action": "fetch",
+                "branch": head_ref,
+                "gesture": "fetch",
+                "message": "Fetched latest remote state"
+            }))
+        }
+        "pull" => {
+            if head_ref == "(detached)" {
+                return Err("HEAD is detached — checkout a branch first.".to_string());
+            }
+            match run_git(repo_path, &["pull", "--ff-only"]) {
+                Ok(_) => Ok(json!({
+                    "ok": true,
+                    "action": "pull",
+                    "branch": head_ref,
+                    "gesture": "pull",
+                    "message": format!("Pulled latest {head_ref}")
+                })),
+                Err(e) => Ok(json!({
+                    "ok": false,
+                    "action": "pull",
+                    "branch": head_ref,
+                    "gesture": "conflict",
+                    "message": format!("Fast-forward pull failed: {e}")
+                })),
+            }
+        }
+        "push" => {
+            if head_ref == "(detached)" {
+                return Err("HEAD is detached — checkout a branch first.".to_string());
+            }
+            if read_origin_url_fast(repo_path).is_none() {
+                return Err("No origin remote configured.".to_string());
+            }
+            let push_res = if upstream.is_some() {
+                run_git(repo_path, &["push"])
+            } else {
+                run_git(repo_path, &["push", "-u", "origin", &head_ref])
+            };
+            match push_res {
+                Ok(_) => Ok(json!({
+                    "ok": true,
+                    "action": "push",
+                    "pushed": true,
+                    "branch": head_ref,
+                    "gesture": "push",
+                    "message": format!("Pushed {head_ref} to origin")
+                })),
+                Err(e) => {
+                    let _ = try_git(repo_path, &["fetch", "--prune"]);
+                    Ok(json!({
+                        "ok": false,
+                        "action": "push",
+                        "pushed": false,
+                        "branch": head_ref,
+                        "gesture": "conflict",
+                        "message": format!("Push failed: {e}")
+                    }))
+                }
+            }
+        }
+        "commit-push" => {
+            if head_ref == "(detached)" {
+                return Err("HEAD is detached — checkout a branch first.".to_string());
+            }
+            let mut committed = false;
+            let mut commit_sha = String::new();
+
+            if dirty_count > 0 {
+                run_git(repo_path, &["add", "-A"])?;
+                let commit_msg = message
+                    .map(|m| m.trim())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("chore: quick sync");
+                run_git(repo_path, &["commit", "-m", commit_msg])?;
+                committed = true;
+                commit_sha = try_git(repo_path, &["rev-parse", "--short", "HEAD"])
+                    .trim()
+                    .to_string();
+            }
+
+            if read_origin_url_fast(repo_path).is_none() {
+                return Ok(json!({
+                    "ok": true,
+                    "action": "commit-push",
+                    "committed": committed,
+                    "commitSha": commit_sha,
+                    "pushed": false,
+                    "branch": head_ref,
+                    "gesture": "commit",
+                    "message": if committed {
+                        format!("Committed {commit_sha} locally (no origin remote)")
+                    } else {
+                        "Working tree clean (no origin remote)".to_string()
+                    }
+                }));
+            }
+
+            let push_res = if upstream.is_some() {
+                run_git(repo_path, &["push"])
+            } else {
+                run_git(repo_path, &["push", "-u", "origin", &head_ref])
+            };
+
+            match push_res {
+                Ok(_) => {
+                    let summary = if committed {
+                        format!("Committed {commit_sha} & pushed {head_ref}")
+                    } else {
+                        format!("Pushed {head_ref} to origin")
+                    };
+                    Ok(json!({
+                        "ok": true,
+                        "action": "commit-push",
+                        "committed": committed,
+                        "commitSha": commit_sha,
+                        "pushed": true,
+                        "branch": head_ref,
+                        "gesture": "push",
+                        "message": summary
+                    }))
+                }
+                Err(e) => {
+                    let _ = try_git(repo_path, &["fetch", "--prune"]);
+                    let prefix = if committed {
+                        format!("Committed {commit_sha}, but push rejected: ")
+                    } else {
+                        "Push rejected: ".to_string()
+                    };
+                    Ok(json!({
+                        "ok": false,
+                        "action": "commit-push",
+                        "committed": committed,
+                        "commitSha": commit_sha,
+                        "pushed": false,
+                        "branch": head_ref,
+                        "gesture": "conflict",
+                        "message": format!("{prefix}{e}")
+                    }))
+                }
+            }
+        }
+        other => Err(format!("unknown sync mode: {other}")),
+    }
+}
+
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("only http(s) URLs can be opened".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | ';' | '<' | '>' | '`')) {
+        return Err("URL contains unsupported characters".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", trimmed])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn().map_err(|e| format!("failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open browser: {e}"))?;
+        return Ok(());
+    }
+}

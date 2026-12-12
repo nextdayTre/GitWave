@@ -93,8 +93,16 @@
   <aside class="git-tree" id="gitTree" aria-label="Git source tree">
     <div class="tree-head">
       <span class="tree-head-tag">01 // SOURCES</span>
-      <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
+      <div class="tree-head-actions">
+        <button class="op op-xs op-sync" id="treeSyncBtn" type="button" hidden aria-expanded="false"
+                aria-controls="syncPopover" title="Quick Sync &amp; GitHub Pages — preview changes, commit, push, or pull">
+          <span class="sync-btn-dot" aria-hidden="true"></span>
+          <span>sync</span>
+        </button>
+        <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
+      </div>
     </div>
+    <div class="sync-popover" id="syncPopover" role="dialog" aria-label="Quick Git Sync and GitHub Pages" hidden></div>
     <div class="tree-body" id="gitTreeBody"></div>
   </aside>
 

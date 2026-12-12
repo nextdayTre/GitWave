@@ -52,6 +52,7 @@ import { initHelp, openHelp } from "./ui/help.js";
 import { initControls, syncControls, syncStageKnobsLive } from "./ui/controls.js";
 import { drawBrowserFrames, renderBrowserGrid, renderTree } from "./ui/browser.js";
 import { renderDiffView } from "./ui/diff.js";
+import { initSyncPopover, renderSyncPopover } from "./ui/sync.js";
 import {
   initAgentPod,
   invalidateAgentPodSize,
@@ -469,6 +470,7 @@ function renderAll() {
   if (diffView) diffView.hidden = mode !== "diff";
 
   if (ctx.treeOpen) renderTree();
+  renderSyncPopover();
 
   const expanded = mode === "depth";
   for (const id of ["backBtn", "splitAuthor", "splitRef"]) {
@@ -579,6 +581,7 @@ try {
   initTray();
   initHelp();
   initControls();
+  initSyncPopover();
   initAgentPod();
   initKeyboard();
   installBridge();

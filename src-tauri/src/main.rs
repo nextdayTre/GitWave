@@ -72,6 +72,33 @@ fn read_repo_file(repo_path: String, rel_path: String) -> Result<Value, String> 
 }
 
 #[tauri::command]
+async fn git_sync_action(
+    repo_path: String,
+    mode: String,
+    message: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_engine::git_sync_action(&PathBuf::from(repo_path), &mode, message.as_deref())
+    })
+    .await
+    .map_err(|e| format!("sync task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_pages_status(repo_path: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        git_engine::get_pages_status(&PathBuf::from(repo_path))
+    })
+    .await
+    .map_err(|e| format!("pages check failed: {e}"))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    git_engine::open_external_url(&url)
+}
+
+#[tauri::command]
 async fn pick_workspace_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog().file().pick_folder(move |folder| {
@@ -138,7 +165,10 @@ fn main() {
             discover_repos,
             load_repo_snapshot,
             read_repo_file,
-            pick_workspace_folder
+            pick_workspace_folder,
+            git_sync_action,
+            get_pages_status,
+            open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitWave Desktop");

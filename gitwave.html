@@ -5229,6 +5229,14 @@ var ctx = {
 	errors: 0,
 	agent: defaultAgentConfig(),
 	liveSync: null,
+	livePages: null,
+	syncPanel: {
+		open: false,
+		busy: false,
+		lastOk: null,
+		lastMessage: "",
+		lastRepoPath: ""
+	},
 	liveRepos: [],
 	loadingRepo: null,
 	onLiveAction: null,
@@ -11680,6 +11688,18 @@ function installBridge() {
 	return bridge;
 }
 // src/desktop.ts
+/**
+* desktop.ts — zero-network Tauri 2 native desktop bridge adapter.
+*
+* When running inside standalone `gitwave.html` in a regular browser,
+* `window.__TAURI__` is undefined and this module is a clean no-op (zero
+* network calls, zero URLs, 100% offline compliant).
+*
+* When running inside the cross-platform Tauri 2 desktop app (Windows / macOS /
+* Linux), it binds GitWave directly to native Rust IPC commands (`discover_repos`,
+* `load_repo_snapshot`, `read_repo_file`, `pick_workspace_folder`) and listens
+* for live Agent Bridge events emitted by Tauri's built-in local bridge.
+*/
 function getTauri() {
 	if (typeof window === "undefined") return null;
 	const t = window.__TAURI__;
@@ -11738,10 +11758,111 @@ function initDesktopBridge() {
 			}
 			return;
 		}
+		if (action.method === "openExternal") {
+			const url = typeof params.url === "string" ? params.url : "";
+			if (!url) return;
+			try {
+				await invoke("open_external_url", { url });
+			} catch (err) {
+				ctx.syncPanel.lastOk = false;
+				ctx.syncPanel.lastMessage = err instanceof Error ? err.message : String(err);
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "getPagesStatus") {
+			const target = activeRepoPath;
+			if (!target) return;
+			ctx.livePages = {
+				repoPath: target,
+				loading: true
+			};
+			requestRender();
+			try {
+				const res = await invoke("get_pages_status", { repoPath: target });
+				if (target !== activeRepoPath) return;
+				ctx.livePages = {
+					...res,
+					repoPath: target,
+					loading: false
+				};
+				requestRender();
+			} catch (err) {
+				if (target !== activeRepoPath) return;
+				ctx.livePages = {
+					repoPath: target,
+					loading: false,
+					available: false,
+					reason: "error",
+					error: err instanceof Error ? err.message : String(err)
+				};
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "syncAction") {
+			const target = activeRepoPath;
+			if (!target || ctx.syncPanel.busy) return;
+			const mode = typeof params.mode === "string" ? params.mode : "fetch";
+			const message = typeof params.message === "string" ? params.message : null;
+			const repoName = ctx.liveSync?.repoName ?? "repo";
+			ctx.syncPanel.busy = true;
+			ctx.syncPanel.lastOk = null;
+			ctx.syncPanel.lastMessage = mode === "commit-push" ? "Staging, committing & pushing…" : mode === "push" ? "Pushing to origin…" : mode === "pull" ? "Pulling from origin…" : "Fetching origin…";
+			ctx.syncPanel.lastRepoPath = target;
+			setAgent({
+				activity: mode === "push" || mode === "commit-push" ? "pushing" : "syncing",
+				task: `${mode} ${repoName}`
+			});
+			requestRender();
+			try {
+				const res = await invoke("git_sync_action", {
+					repoPath: target,
+					mode,
+					message
+				});
+				const gestureId = normalizeGestureId(res.gesture ?? null);
+				if (gestureId) startGesture(gestureId, { detail: res.message || `${repoName} (${res.branch ?? ""})` });
+				ctx.syncPanel.busy = false;
+				ctx.syncPanel.lastOk = Boolean(res.ok);
+				ctx.syncPanel.lastMessage = res.message ?? (res.ok ? "Synced" : "Sync failed");
+				ctx.syncPanel.lastRepoPath = target;
+				setAgent({
+					activity: "idle",
+					task: ctx.syncPanel.lastMessage
+				});
+				try {
+					const repos = await invoke("discover_repos", {});
+					if (Array.isArray(repos)) cachedRepos = repos;
+				} catch {}
+				await handleAction({ method: "refresh" });
+				if (res.pushed && target === activeRepoPath) handleAction({ method: "getPagesStatus" });
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				ctx.syncPanel.busy = false;
+				ctx.syncPanel.lastOk = false;
+				ctx.syncPanel.lastMessage = msg;
+				ctx.syncPanel.lastRepoPath = target;
+				startGesture("conflict", { detail: msg });
+				setAgent({
+					activity: "idle",
+					task: "Sync error"
+				});
+				requestRender();
+			}
+			return;
+		}
 		if (action.method === "loadRepo" || action.method === "refresh") {
 			const mySeq = ++loadSeq;
 			const target = action.method === "loadRepo" && typeof params.path === "string" ? params.path : activeRepoPath;
 			if (!target) return;
+			if (action.method === "loadRepo" && target !== activeRepoPath) {
+				ctx.livePages = null;
+				if (ctx.syncPanel.lastRepoPath !== target) {
+					ctx.syncPanel.lastOk = null;
+					ctx.syncPanel.lastMessage = "";
+				}
+			}
 			try {
 				const res = await invoke("load_repo_snapshot", {
 					repoPath: target,
@@ -14198,6 +14319,372 @@ function initHelp() {
 		if (target) target.focus();
 	});
 }
+// src/ui/sync.js
+/**
+* sync.js — Quick Sync & GitHub Pages preview popover (Desktop runtime only).
+*
+* Keeps standalone `gitwave.html` 100% read-only, offline, and zero-network:
+* the `sync` button in `01 // SOURCES` stays hidden unless running inside the
+* Tauri desktop app with an active local repository.
+*
+* Every Git write action (stage, commit, pull, push) is explicitly previewed
+* and triggered only on user click, feeding real results back into the 3D
+* Stage Gestures and Floating Agent Oscillator.
+*/
+var lastPopoverSig = "";
+var draftMessages = /* @__PURE__ */ new Map();
+var customEdited = /* @__PURE__ */ new Set();
+function defaultCommitMessage(sync) {
+	const files = sync?.workingTree?.files ?? [];
+	if (!files.length) return "chore: quick sync";
+	if (files.length === 1) {
+		const f = files[0];
+		return `${f.state === "untracked" ? "Add" : f.state === "deleted" ? "Remove" : "Update"} ${f.path}`;
+	}
+	const topDirs = new Set(files.map((f) => {
+		const idx = f.path.indexOf("/");
+		return idx > 0 ? f.path.slice(0, idx) : "";
+	}));
+	if (topDirs.size === 1) {
+		const only = [...topDirs][0];
+		if (only) return `Update ${only}/ (${files.length} files)`;
+	}
+	return `Update ${files.length} files`;
+}
+function syncTone(sync) {
+	if (!sync) return "ok";
+	if (sync.workingTree?.conflicted > 0 || sync.syncState === "conflict") return "risk";
+	if (!sync.workingTree?.clean || sync.summary?.totalAhead > 0 || sync.summary?.totalBehind > 0 || sync.syncState === "local-only") return "warn";
+	return "ok";
+}
+function statusPillText(sync) {
+	if (!sync) return "";
+	const wt = sync.workingTree;
+	if (wt?.conflicted > 0) return `${wt.conflicted} conflict`;
+	if (wt && !wt.clean) return `${wt.dirtyCount} dirty`;
+	if (sync.summary?.totalAhead > 0 && sync.summary?.totalBehind > 0) return `↑${sync.summary.totalAhead} ↓${sync.summary.totalBehind}`;
+	if (sync.summary?.totalAhead > 0) return `↑${sync.summary.totalAhead} ahead`;
+	if (sync.summary?.totalBehind > 0) return `↓${sync.summary.totalBehind} behind`;
+	if (sync.syncState === "local-only") return "local-only";
+	return "synced";
+}
+function primaryActionFor(sync) {
+	const wt = sync?.workingTree;
+	if (wt && !wt.clean) return {
+		mode: "commit-push",
+		label: "Commit & Push",
+		tone: "primary"
+	};
+	if (sync?.summary?.totalAhead > 0 || sync?.syncState === "local-only") return {
+		mode: "push",
+		label: "Push to origin",
+		tone: "primary"
+	};
+	if (sync?.summary?.totalBehind > 0) return {
+		mode: "pull",
+		label: "Pull from origin",
+		tone: "primary"
+	};
+	return {
+		mode: "fetch",
+		label: "Fetch & Refresh",
+		tone: "neutral"
+	};
+}
+function pagesDisplay(pages) {
+	if (!pages) return {
+		pill: "—",
+		tone: "dim",
+		hint: ""
+	};
+	if (pages.loading) return {
+		pill: "checking…",
+		tone: "dim",
+		hint: ""
+	};
+	if (pages.available && pages.enabled) {
+		const st = String(pages.status || "built").toLowerCase();
+		if (st === "built") return {
+			pill: "live",
+			tone: "ok",
+			hint: pages.cname || pages.htmlUrl || ""
+		};
+		if (st === "building" || st === "queued") return {
+			pill: `${st}…`,
+			tone: "warn",
+			hint: pages.cname || pages.htmlUrl || ""
+		};
+		if (st === "errored") return {
+			pill: "errored",
+			tone: "risk",
+			hint: pages.cname || pages.htmlUrl || ""
+		};
+		return {
+			pill: st,
+			tone: "ok",
+			hint: pages.cname || pages.htmlUrl || ""
+		};
+	}
+	if (pages.available && !pages.enabled) return {
+		pill: "not enabled",
+		tone: "dim",
+		hint: ""
+	};
+	if (pages.reason === "gh-missing") return {
+		pill: "gh CLI needed",
+		tone: "dim",
+		hint: "Install gh CLI for Pages status"
+	};
+	if (pages.reason === "gh-unauthenticated") return {
+		pill: "gh login",
+		tone: "dim",
+		hint: "Run gh auth login for Pages status"
+	};
+	if (pages.reason === "no-remote" || pages.reason === "not-github") return {
+		pill: "no GitHub remote",
+		tone: "dim",
+		hint: ""
+	};
+	return {
+		pill: "unavailable",
+		tone: "dim",
+		hint: pages.error || ""
+	};
+}
+function popoverSignature() {
+	const s = ctx.liveSync;
+	const p = ctx.livePages;
+	const sp = ctx.syncPanel;
+	const wt = s?.workingTree;
+	const filesSig = (wt?.files ?? []).slice(0, 6).map((f) => `${f.code}:${f.path}`).join(",");
+	return [
+		sp.open ? 1 : 0,
+		sp.busy ? 1 : 0,
+		sp.lastOk,
+		sp.lastMessage,
+		s?.repoPath ?? "",
+		s?.headRef ?? "",
+		s?.syncState ?? "",
+		wt?.dirtyCount ?? 0,
+		wt?.conflicted ?? 0,
+		s?.summary?.totalAhead ?? 0,
+		s?.summary?.totalBehind ?? 0,
+		filesSig,
+		p?.loading ? 1 : 0,
+		p?.available ? 1 : 0,
+		p?.enabled ? 1 : 0,
+		p?.status ?? "",
+		p?.htmlUrl ?? "",
+		p?.reason ?? ""
+	].join("|");
+}
+function closePopover() {
+	if (!ctx.syncPanel.open) return;
+	ctx.syncPanel.open = false;
+	lastPopoverSig = "";
+	renderSyncPopover();
+}
+function initSyncPopover() {
+	const btn = document.getElementById("treeSyncBtn");
+	const pop = document.getElementById("syncPopover");
+	if (!btn || !pop) return;
+	btn.addEventListener("click", (event) => {
+		event.stopPropagation();
+		if (!isDesktopRuntime() || !ctx.liveSync) return;
+		ctx.syncPanel.open = !ctx.syncPanel.open;
+		if (ctx.syncPanel.open) {
+			const repoPath = ctx.liveSync.repoPath;
+			if (!ctx.livePages || ctx.livePages.repoPath !== repoPath) ctx.onLiveAction?.({ method: "getPagesStatus" });
+		}
+		lastPopoverSig = "";
+		renderSyncPopover();
+	});
+	document.addEventListener("pointerdown", (event) => {
+		if (!ctx.syncPanel.open) return;
+		const target = event.target;
+		if (!(target instanceof Node)) return;
+		if (pop.contains(target) || btn.contains(target)) return;
+		closePopover();
+	});
+	document.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && ctx.syncPanel.open) {
+			event.stopPropagation();
+			closePopover();
+		}
+	});
+}
+function renderSyncPopover() {
+	const btn = document.getElementById("treeSyncBtn");
+	const pop = document.getElementById("syncPopover");
+	if (!btn || !pop) return;
+	const available = isDesktopRuntime() && Boolean(ctx.liveSync);
+	btn.hidden = !available;
+	if (!available) {
+		pop.hidden = true;
+		return;
+	}
+	const sync = ctx.liveSync;
+	const tone = syncTone(sync);
+	btn.dataset.tone = tone;
+	btn.setAttribute("aria-expanded", ctx.syncPanel.open ? "true" : "false");
+	btn.classList.toggle("is-busy", ctx.syncPanel.busy);
+	pop.hidden = !ctx.syncPanel.open;
+	if (!ctx.syncPanel.open) return;
+	const sig = popoverSignature();
+	if (sig === lastPopoverSig && pop.childElementCount > 0) return;
+	lastPopoverSig = sig;
+	const activeWasInput = document.activeElement?.id === "syncCommitMsg";
+	clear(pop);
+	const repoPath = sync.repoPath;
+	const wt = sync.workingTree;
+	const busy = ctx.syncPanel.busy;
+	const head = el("div", "sync-pop-head");
+	const titleWrap = el("div", "sync-pop-title");
+	titleWrap.appendChild(el("span", "sync-pop-repo", sync.repoName));
+	titleWrap.appendChild(el("span", "sync-pop-branch", sync.headRef));
+	head.appendChild(titleWrap);
+	head.appendChild(el("span", `sync-pop-pill is-${tone}`, statusPillText(sync)));
+	pop.appendChild(head);
+	const body = el("div", "sync-pop-body");
+	if (wt && !wt.clean && wt.files.length > 0) {
+		const fileList = el("div", "sync-pop-files");
+		for (const f of wt.files.slice(0, 5)) {
+			const row = el("div", "sync-pop-file");
+			row.appendChild(el("span", "sync-pop-code", f.code));
+			row.appendChild(el("span", "sync-pop-path", f.path));
+			fileList.appendChild(row);
+		}
+		if (wt.files.length > 5) fileList.appendChild(el("div", "sync-pop-more", `+${wt.files.length - 5} more changed files`));
+		body.appendChild(fileList);
+		if (!customEdited.has(repoPath) || !draftMessages.has(repoPath)) draftMessages.set(repoPath, defaultCommitMessage(sync));
+		const msgWrap = el("div", "sync-pop-msg-wrap");
+		const input = document.createElement("input");
+		input.id = "syncCommitMsg";
+		input.type = "text";
+		input.className = "sync-pop-input";
+		input.placeholder = "Commit message…";
+		input.setAttribute("aria-label", "Commit message");
+		input.disabled = busy;
+		input.value = draftMessages.get(repoPath) ?? "";
+		input.addEventListener("input", () => {
+			customEdited.add(repoPath);
+			draftMessages.set(repoPath, input.value);
+		});
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter" && !busy) {
+				event.preventDefault();
+				triggerSync("commit-push", input.value);
+			}
+		});
+		msgWrap.appendChild(input);
+		body.appendChild(msgWrap);
+	} else {
+		customEdited.delete(repoPath);
+		draftMessages.delete(repoPath);
+		body.appendChild(el("div", "sync-pop-clean", wt?.conflicted > 0 ? "Resolve merge conflicts before committing or pushing." : "Working tree clean — ready to sync."));
+	}
+	const primary = primaryActionFor(sync);
+	const actions = el("div", "sync-pop-actions");
+	const primaryBtn = document.createElement("button");
+	primaryBtn.type = "button";
+	primaryBtn.className = primary.tone === "primary" ? "sync-pop-btn is-primary" : "sync-pop-btn";
+	primaryBtn.disabled = busy || wt?.conflicted > 0;
+	primaryBtn.textContent = busy ? "Syncing…" : primary.label;
+	primaryBtn.addEventListener("click", () => {
+		const msg = primary.mode === "commit-push" ? draftMessages.get(repoPath) ?? defaultCommitMessage(sync) : void 0;
+		triggerSync(primary.mode, msg);
+	});
+	actions.appendChild(primaryBtn);
+	const subRow = el("div", "sync-pop-subactions");
+	const fetchBtn = document.createElement("button");
+	fetchBtn.type = "button";
+	fetchBtn.className = "sync-pop-mini";
+	fetchBtn.disabled = busy;
+	fetchBtn.textContent = "Fetch";
+	fetchBtn.title = "git fetch --prune";
+	fetchBtn.addEventListener("click", () => triggerSync("fetch"));
+	subRow.appendChild(fetchBtn);
+	const pullBtn = document.createElement("button");
+	pullBtn.type = "button";
+	pullBtn.className = "sync-pop-mini";
+	pullBtn.disabled = busy || wt?.conflicted > 0;
+	pullBtn.textContent = "Pull";
+	pullBtn.title = "git pull --ff-only";
+	pullBtn.addEventListener("click", () => triggerSync("pull"));
+	subRow.appendChild(pullBtn);
+	if (primary.mode !== "push" && (sync.summary?.totalAhead > 0 || sync.syncState === "local-only")) {
+		const pushBtn = document.createElement("button");
+		pushBtn.type = "button";
+		pushBtn.className = "sync-pop-mini";
+		pushBtn.disabled = busy || wt?.conflicted > 0;
+		pushBtn.textContent = "Push";
+		pushBtn.title = "git push";
+		pushBtn.addEventListener("click", () => triggerSync("push"));
+		subRow.appendChild(pushBtn);
+	}
+	actions.appendChild(subRow);
+	body.appendChild(actions);
+	if (ctx.syncPanel.lastMessage && ctx.syncPanel.lastRepoPath === repoPath) {
+		const fbClass = ctx.syncPanel.lastOk === true ? "sync-pop-feedback is-ok" : ctx.syncPanel.lastOk === false ? "sync-pop-feedback is-risk" : "sync-pop-feedback";
+		body.appendChild(el("div", fbClass, ctx.syncPanel.lastMessage));
+	}
+	pop.appendChild(body);
+	const pages = ctx.livePages && ctx.livePages.repoPath === repoPath ? ctx.livePages : null;
+	const pInfo = pagesDisplay(pages);
+	const foot = el("div", "sync-pop-pages");
+	const pLeft = el("div", "sync-pop-pages-left");
+	pLeft.appendChild(el("span", "sync-pop-pages-label", "PAGES"));
+	pLeft.appendChild(el("span", `sync-pop-pill is-${pInfo.tone}`, pInfo.pill));
+	foot.appendChild(pLeft);
+	const pRight = el("div", "sync-pop-pages-right");
+	if (pages?.enabled && pages?.htmlUrl) {
+		const openBtn = document.createElement("button");
+		openBtn.type = "button";
+		openBtn.className = "sync-pop-link";
+		openBtn.textContent = "Open ↗";
+		openBtn.title = pages.htmlUrl;
+		openBtn.addEventListener("click", () => {
+			ctx.onLiveAction?.({
+				method: "openExternal",
+				params: { url: pages.htmlUrl }
+			});
+		});
+		pRight.appendChild(openBtn);
+	}
+	const refreshBtn = document.createElement("button");
+	refreshBtn.type = "button";
+	refreshBtn.className = "sync-pop-refresh";
+	refreshBtn.textContent = "↻";
+	refreshBtn.title = "Refresh GitHub Pages build status";
+	refreshBtn.setAttribute("aria-label", "Refresh GitHub Pages status");
+	refreshBtn.disabled = Boolean(pages?.loading);
+	refreshBtn.addEventListener("click", () => {
+		ctx.onLiveAction?.({ method: "getPagesStatus" });
+	});
+	pRight.appendChild(refreshBtn);
+	foot.appendChild(pRight);
+	pop.appendChild(foot);
+	if (pInfo.hint && !pages?.enabled) pop.appendChild(el("div", "sync-pop-hint", pInfo.hint));
+	if (activeWasInput) {
+		const nextInput = document.getElementById("syncCommitMsg");
+		if (nextInput) nextInput.focus();
+	}
+}
+function triggerSync(mode, message) {
+	const repoPath = ctx.liveSync?.repoPath;
+	if (mode === "commit-push" && repoPath) {
+		customEdited.delete(repoPath);
+		draftMessages.delete(repoPath);
+	}
+	ctx.onLiveAction?.({
+		method: "syncAction",
+		params: {
+			mode,
+			message
+		}
+	});
+	requestRender();
+}
 // src/ui/keyboard.js
 /**
 * keyboard.js — global travel keys. Local widgets keep their native keys.
@@ -14657,6 +15144,7 @@ function renderAll() {
 	if (browser) browser.hidden = mode !== "browser";
 	if (diffView) diffView.hidden = mode !== "diff";
 	if (ctx.treeOpen) renderTree();
+	renderSyncPopover();
 	const expanded = mode === "depth";
 	for (const id of [
 		"backBtn",
@@ -14765,6 +15253,7 @@ try {
 	initTray();
 	initHelp();
 	initControls();
+	initSyncPopover();
 	initAgentPod();
 	initKeyboard();
 	installBridge();
@@ -15536,6 +16025,7 @@ select:focus {
 /* ---- Kilohearts-Inspired Git Tree Sidebar -------------------------------- */
 
 .git-tree {
+  position: relative;
   flex: 0 0 228px;
   width: 228px;
   background: var(--panel);
@@ -15551,8 +16041,373 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 9px 11px 7px;
   border-bottom: 1px solid var(--line-soft);
+}
+
+.tree-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.op-sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 7px;
+}
+
+.op-sync[hidden] {
+  display: none;
+}
+
+.sync-btn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 65%, transparent);
+}
+
+.op-sync[data-tone="warn"] .sync-btn-dot {
+  background: var(--open);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--open) 70%, transparent);
+}
+
+.op-sync[data-tone="risk"] .sync-btn-dot {
+  background: var(--risk);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--risk) 70%, transparent);
+}
+
+.op-sync.is-busy .sync-btn-dot {
+  animation: syncPulse 900ms ease-in-out infinite;
+}
+
+@keyframes syncPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+.sync-popover {
+  position: absolute;
+  top: 38px;
+  left: 8px;
+  width: 274px;
+  background: var(--panel-hi);
+  border: 1px solid var(--line-hi);
+  border-radius: 9px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: text;
+}
+
+.sync-popover[hidden] {
+  display: none;
+}
+
+.sync-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--panel) 60%, var(--panel-hi));
+}
+
+.sync-pop-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sync-pop-repo {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sync-pop-branch {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
+.sync-pop-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  border: 1px solid var(--line-soft);
+  color: var(--dim);
+  background: var(--panel);
+}
+
+.sync-pop-pill.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+}
+
+.sync-pop-pill.is-warn {
+  color: var(--open);
+  border-color: color-mix(in srgb, var(--open) 45%, var(--line));
+  background: color-mix(in srgb, var(--open) 12%, var(--panel));
+}
+
+.sync-pop-pill.is-risk {
+  color: var(--risk);
+  border-color: color-mix(in srgb, var(--risk) 45%, var(--line));
+  background: color-mix(in srgb, var(--risk) 12%, var(--panel));
+}
+
+.sync-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+}
+
+.sync-pop-files {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.sync-pop-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  min-width: 0;
+}
+
+.sync-pop-code {
+  flex: 0 0 auto;
+  width: 16px;
+  text-align: center;
+  color: var(--open);
+  font-weight: 600;
+}
+
+.sync-pop-path {
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sync-pop-more {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  padding-top: 2px;
+}
+
+.sync-pop-clean {
+  font-size: 11px;
+  color: var(--dim);
+  padding: 4px 2px;
+}
+
+.sync-pop-msg-wrap {
+  display: flex;
+}
+
+.sync-pop-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.sync-pop-input:focus {
+  border-color: var(--ok);
+}
+
+.sync-pop-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-pop-btn {
+  appearance: none;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-hi);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, opacity 110ms ease;
+}
+
+.sync-pop-btn:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.sync-pop-btn.is-primary {
+  background: color-mix(in srgb, var(--ok) 20%, var(--panel));
+  border-color: color-mix(in srgb, var(--ok) 58%, var(--line));
+  color: var(--ok-hi, var(--ok));
+}
+
+.sync-pop-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ok) 30%, var(--panel));
+}
+
+.sync-pop-btn:disabled,
+.sync-pop-mini:disabled,
+.sync-pop-refresh:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.sync-pop-subactions {
+  display: flex;
+  gap: 6px;
+}
+
+.sync-pop-mini {
+  flex: 1 1 0;
+  appearance: none;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.sync-pop-mini:hover:not(:disabled) {
+  background: var(--panel-hover);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.sync-pop-feedback {
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  color: var(--dim);
+  word-break: break-word;
+}
+
+.sync-pop-feedback.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+}
+
+.sync-pop-feedback.is-risk {
+  color: var(--risk);
+  border-color: color-mix(in srgb, var(--risk) 35%, var(--line));
+}
+
+.sync-pop-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-top: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--panel) 55%, var(--panel-hi));
+}
+
+.sync-pop-pages-left,
+.sync-pop-pages-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sync-pop-pages-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.sync-pop-link {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+  color: var(--ok);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.sync-pop-link:hover {
+  background: color-mix(in srgb, var(--ok) 22%, var(--panel));
+}
+
+.sync-pop-refresh {
+  appearance: none;
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.sync-pop-refresh:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--panel-hover);
+}
+
+.sync-pop-hint {
+  font-size: 10px;
+  color: var(--dimmer);
+  padding: 0 11px 8px;
+  background: color-mix(in srgb, var(--panel) 55%, var(--panel-hi));
 }
 
 .tree-head-tag {
@@ -19096,8 +19951,16 @@ select:focus {
   <aside class="git-tree" id="gitTree" aria-label="Git source tree">
     <div class="tree-head">
       <span class="tree-head-tag">01 // SOURCES</span>
-      <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
+      <div class="tree-head-actions">
+        <button class="op op-xs op-sync" id="treeSyncBtn" type="button" hidden aria-expanded="false"
+                aria-controls="syncPopover" title="Quick Sync &amp; GitHub Pages — preview changes, commit, push, or pull">
+          <span class="sync-btn-dot" aria-hidden="true"></span>
+          <span>sync</span>
+        </button>
+        <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
+      </div>
     </div>
+    <div class="sync-popover" id="syncPopover" role="dialog" aria-label="Quick Git Sync and GitHub Pages" hidden></div>
     <div class="tree-body" id="gitTreeBody"></div>
   </aside>
 
