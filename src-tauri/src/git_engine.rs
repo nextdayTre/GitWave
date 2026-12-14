@@ -1891,3 +1891,80 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
+
+pub fn default_export_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|h| {
+            let docs = h.join("Documents");
+            if docs.exists() { docs } else { h }
+        });
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| {
+            let docs = h.join("Documents");
+            if docs.exists() { docs } else { h }
+        });
+
+    base.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+        .join("GitWave Exports")
+}
+
+pub fn sanitize_export_filename(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err("invalid export filename".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn write_export_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
+    let clean = sanitize_export_filename(filename)?;
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create export folder: {e}"))?;
+    let target = dir.join(&clean);
+    fs::write(&target, bytes).map_err(|e| format!("failed to write {}: {e}", clean))?;
+    Ok(normalize_path_str(&target))
+}
+
+pub fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("failed to prepare folder: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open Explorer: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open Finder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open file manager: {e}"))?;
+        return Ok(());
+    }
+}

@@ -4773,16 +4773,84 @@ select:focus {
   white-space: nowrap;
 }
 
+.wav-preview-viewport {
+  width: 100%;
+  max-height: 250px;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.wav-preview-viewport.is-zoom {
+  overflow: auto;
+  max-height: 260px;
+}
+
 .wav-preview-canvas {
   width: 100%;
   height: auto;
-  max-height: 230px;
+  max-height: 248px;
   object-fit: contain;
   background: var(--bg);
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  image-rendering: pixelated;
+  image-rendering: auto;
+  cursor: zoom-in;
   display: block;
+}
+
+.wav-preview-canvas.is-zoom {
+  width: auto;
+  height: auto;
+  max-height: none;
+  image-rendering: pixelated;
+  cursor: zoom-out;
+}
+
+.wav-dest-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+
+.wav-dest-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wav-dest-file {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--ok);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wav-dest-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wav-dest-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text);
+  background: var(--panel-hi);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 4px 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wav-scrubber-bar {

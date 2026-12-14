@@ -105,6 +105,39 @@ export async function saveDesktopPngFile(
   });
 }
 
+export async function getDesktopDefaultExportDir(): Promise<string | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  return tauri.core.invoke<string>("get_default_export_dir");
+}
+
+export async function pickDesktopExportDir(): Promise<string | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  return tauri.core.invoke<string | null>("pick_workspace_folder");
+}
+
+export async function writeDesktopExportFile(
+  dirPath: string,
+  filename: string,
+  bytes: Uint8Array
+): Promise<string | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  const dataBase64 = bytesToBase64(bytes);
+  return tauri.core.invoke<string>("write_export_file", {
+    dirPath,
+    filename,
+    dataBase64,
+  });
+}
+
+export async function openDesktopExportFolder(dirPath: string): Promise<void> {
+  const tauri = getTauri();
+  if (!tauri?.core || !dirPath) return;
+  await tauri.core.invoke("open_export_folder", { dirPath });
+}
+
 export function initDesktopBridge(): void {
   const tauri = getTauri();
   if (!tauri || !tauri.core) return;

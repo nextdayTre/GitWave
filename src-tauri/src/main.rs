@@ -165,6 +165,30 @@ async fn save_png_file(
 }
 
 #[tauri::command]
+fn get_default_export_dir() -> String {
+    git_engine::normalize_path_str(&git_engine::default_export_dir())
+}
+
+#[tauri::command]
+async fn write_export_file(
+    dir_path: String,
+    filename: String,
+    data_base64: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = git_engine::decode_base64(&data_base64)?;
+        git_engine::write_export_file(&PathBuf::from(dir_path), &filename, &bytes)
+    })
+    .await
+    .map_err(|e| format!("export write failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_export_folder(dir_path: String) -> Result<(), String> {
+    git_engine::open_folder_in_explorer(&PathBuf::from(dir_path))
+}
+
+#[tauri::command]
 async fn pick_workspace_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog().file().pick_folder(move |folder| {
@@ -237,7 +261,10 @@ fn main() {
             open_external_url,
             read_repo_bundle_files,
             save_wav_file,
-            save_png_file
+            save_png_file,
+            get_default_export_dir,
+            write_export_file,
+            open_export_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitWave Desktop");

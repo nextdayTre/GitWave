@@ -13288,6 +13288,31 @@ async function saveDesktopPngFile(defaultName, pngBytes) {
 		dataBase64
 	});
 }
+async function getDesktopDefaultExportDir() {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	return tauri.core.invoke("get_default_export_dir");
+}
+async function pickDesktopExportDir() {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	return tauri.core.invoke("pick_workspace_folder");
+}
+async function writeDesktopExportFile(dirPath, filename, bytes) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const dataBase64 = bytesToBase64(bytes);
+	return tauri.core.invoke("write_export_file", {
+		dirPath,
+		filename,
+		dataBase64
+	});
+}
+async function openDesktopExportFolder(dirPath) {
+	const tauri = getTauri();
+	if (!tauri?.core || !dirPath) return;
+	await tauri.core.invoke("open_export_folder", { dirPath });
+}
 function initDesktopBridge() {
 	const tauri = getTauri();
 	if (!tauri || !tauri.core) return;
@@ -16535,11 +16560,15 @@ async function buildCoverJacketPngBytes(info) {
 *
 * Strictly zero-network, zero-innerHTML, zero ad-hoc hex colours.
 */
+var EXPORT_DIR_KEY = "gitwave:wav-output-dir";
 var modalOpen = false;
 var presetId = "archive";
 var scope = "repo";
 var scopeTouched = false;
 var previewTab = "frames";
+var previewZoom1to1 = false;
+var outputDir = "";
+var outputDirLoaded = false;
 var includePreamble = true;
 var embedRecall = true;
 var previewIndex = 1;
@@ -16551,6 +16580,31 @@ var bounceStatus = "";
 var cachedFiles = [];
 var cachedMeta = null;
 var cachedScopeKey = "";
+async function ensureOutputDir() {
+	if (!isDesktopRuntime()) return "";
+	if (outputDirLoaded && outputDir) return outputDir;
+	try {
+		const saved = globalThis.localStorage?.getItem(EXPORT_DIR_KEY);
+		if (saved && saved.trim()) {
+			outputDir = saved.trim();
+			outputDirLoaded = true;
+			return outputDir;
+		}
+	} catch {}
+	try {
+		const defDir = await getDesktopDefaultExportDir();
+		if (defDir) outputDir = defDir;
+	} catch {}
+	outputDirLoaded = true;
+	return outputDir;
+}
+function setOutputDir(dir) {
+	outputDir = String(dir || "").trim();
+	outputDirLoaded = true;
+	try {
+		if (outputDir) globalThis.localStorage?.setItem(EXPORT_DIR_KEY, outputDir);
+	} catch {}
+}
 function syncCartridgeDeck() {
 	const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
 	const activeFile = activePreviewFile();
@@ -16864,26 +16918,43 @@ async function runBounce(singleFilePath = null) {
 			gitwaveSnapshotJson: snapshotJson
 		});
 		const defaultName = `${slugName(targetLabel)}-${preset.id}.wav`;
+		let savedFullPath = defaultName;
 		if (isDesktopRuntime()) {
-			if (!await saveDesktopWavFile(defaultName, wavBytes)) {
-				bounceStatus = "Save cancelled";
-				setAgent({
-					activity: "idle",
-					task: "WAV save cancelled"
-				});
-				announce("WAV save cancelled");
-				return;
+			const dir = await ensureOutputDir();
+			if (dir) {
+				const written = await writeDesktopExportFile(dir, defaultName, wavBytes);
+				if (!written) {
+					bounceStatus = "Save failed";
+					setAgent({
+						activity: "idle",
+						task: "WAV save failed"
+					});
+					return;
+				}
+				savedFullPath = written;
+			} else {
+				const savedPath = await saveDesktopWavFile(defaultName, wavBytes);
+				if (!savedPath) {
+					bounceStatus = "Save cancelled";
+					setAgent({
+						activity: "idle",
+						task: "WAV save cancelled"
+					});
+					announce("WAV save cancelled");
+					return;
+				}
+				savedFullPath = savedPath;
 			}
 		} else downloadBlob(defaultName, wavBytes, "audio/wav");
 		const mb = (wavBytes.length / 1048576).toFixed(2);
 		bounceProgress = 1;
-		bounceStatus = `Saved ${defaultName} (${mb} MB · ${manifest.totalDurationSec}s · ${pages.length} frames)`;
+		bounceStatus = `Saved ${savedFullPath} (${mb} MB · ${formatTrackTime(manifest.totalDurationSec)} · ${pages.length} frames)`;
 		startGesture("commit", { detail: `${defaultName} (${pages.length} frames)` });
 		setAgent({
 			activity: "idle",
 			task: `Bounced ${defaultName} (${mb} MB)`
 		});
-		announce(`bounced ${defaultName} (${mb} MB · ${pages.length} frames)`);
+		announce(`saved ${savedFullPath} (${mb} MB)`);
 	} catch (err) {
 		bounceStatus = `Bounce failed: ${err instanceof Error ? err.message : String(err)}`;
 		setAgent({
@@ -16920,21 +16991,35 @@ async function exportCoverJacket() {
 			embedRecall
 		});
 		const defaultName = `${slugName(meta.repoName)}-cover.png`;
+		let savedFullPath = defaultName;
 		if (isDesktopRuntime()) {
-			if (!await saveDesktopPngFile(defaultName, pngBytes)) {
-				bounceStatus = "Cover save cancelled";
-				renderCartridgeModal();
-				return;
+			const dir = await ensureOutputDir();
+			if (dir) {
+				const written = await writeDesktopExportFile(dir, defaultName, pngBytes);
+				if (!written) {
+					bounceStatus = "Cover save failed";
+					renderCartridgeModal();
+					return;
+				}
+				savedFullPath = written;
+			} else {
+				const saved = await saveDesktopPngFile(defaultName, pngBytes);
+				if (!saved) {
+					bounceStatus = "Cover save cancelled";
+					renderCartridgeModal();
+					return;
+				}
+				savedFullPath = saved;
 			}
 		} else downloadBlob(defaultName, pngBytes, "image/png");
 		const kb = (pngBytes.length / 1024).toFixed(0);
-		bounceStatus = `Saved ${defaultName} (${kb} KB · GWAV + AQLX embedded)`;
+		bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX embedded)`;
 		startGesture("commit", { detail: `${defaultName} (offline jacket)` });
 		setAgent({
 			activity: "idle",
 			task: `Exported ${defaultName}`
 		});
-		announce(`saved Cover Jacket ${defaultName} (${kb} KB)`);
+		announce(`saved Cover Jacket: ${savedFullPath}`);
 		renderCartridgeModal();
 	} catch (err) {
 		bounceStatus = `Cover export failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -16947,7 +17032,7 @@ function openCartridgeModal() {
 	bounceProgress = 0;
 	syncCartridgeDeck();
 	cachedScopeKey = "";
-	ensureScopeFiles().then(() => renderCartridgeModal());
+	Promise.all([ensureOutputDir(), ensureScopeFiles()]).then(() => renderCartridgeModal());
 	renderCartridgeModal();
 }
 function closeCartridgeModal() {
@@ -16956,6 +17041,7 @@ function closeCartridgeModal() {
 	const elModal = document.getElementById("wavModal");
 	if (elModal) elModal.hidden = true;
 	syncCartridgeDeck();
+	if (isDesktopRuntime()) ensureOutputDir();
 }
 function initCartridgeModal() {
 	const bounceBtn = document.getElementById("wavBounceBtn");
@@ -16994,6 +17080,7 @@ function initCartridgeModal() {
 		}
 	});
 	syncCartridgeDeck();
+	if (isDesktopRuntime()) ensureOutputDir();
 }
 function renderCartridgeModal() {
 	const host = document.getElementById("wavModal");
@@ -17123,7 +17210,7 @@ function renderCartridgeModal() {
 		const onlyFileBtn = document.createElement("button");
 		onlyFileBtn.type = "button";
 		onlyFileBtn.className = "op op-xs wav-only-btn";
-		onlyFileBtn.title = "Bounce just the currently previewed file to a compact .wav";
+		onlyFileBtn.title = "Bounce just the currently previewed file into the output folder";
 		const updateOnlyBtn = (idx) => {
 			const isCode = pages[idx]?.kind === "code" && cachedFiles.length > 1;
 			onlyFileBtn.hidden = !isCode;
@@ -17136,12 +17223,29 @@ function renderCartridgeModal() {
 			if (cur?.kind === "code") runBounce(cur.path);
 		});
 		fileJumpRow.appendChild(onlyFileBtn);
+		const zoomBtn = document.createElement("button");
+		zoomBtn.type = "button";
+		zoomBtn.className = previewZoom1to1 ? "op op-xs is-active" : "op op-xs";
+		zoomBtn.textContent = previewZoom1to1 ? "fit" : "1:1";
+		zoomBtn.title = previewZoom1to1 ? "Fit full frame smoothly inside preview" : "Inspect exact 1:1 unscaled synthesizer pixels (scrollable)";
+		zoomBtn.addEventListener("click", () => {
+			previewZoom1to1 = !previewZoom1to1;
+			renderCartridgeModal();
+		});
+		fileJumpRow.appendChild(zoomBtn);
 		metaBar.appendChild(fileJumpRow);
 		previewSec.appendChild(metaBar);
+		const viewport = el("div", previewZoom1to1 ? "wav-preview-viewport is-zoom" : "wav-preview-viewport");
 		const canvas = document.createElement("canvas");
-		canvas.className = "wav-preview-canvas";
+		canvas.className = previewZoom1to1 ? "wav-preview-canvas is-zoom" : "wav-preview-canvas";
+		canvas.title = previewZoom1to1 ? "Click to fit frame to preview" : "Click to inspect 1:1 native partial pixels";
+		canvas.addEventListener("click", () => {
+			previewZoom1to1 = !previewZoom1to1;
+			renderCartridgeModal();
+		});
 		drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
-		previewSec.appendChild(canvas);
+		viewport.appendChild(canvas);
+		previewSec.appendChild(viewport);
 		const navBar = el("div", "wav-scrubber-bar");
 		const slider = document.createElement("input");
 		slider.type = "range";
@@ -17241,6 +17345,46 @@ function renderCartridgeModal() {
 		previewSec.appendChild(coverWrap);
 	}
 	host.appendChild(previewSec);
+	const expectedFile = `${slugName(scope === "file" && cachedFiles.length === 1 ? cachedFiles[0].path.split("/").pop() || cachedFiles[0].path : cachedMeta?.repoName ?? ctx.doc?.repo.name ?? "gitwave")}-${preset.id}.wav`;
+	const destSec = el("div", "wav-dest-box");
+	const destTop = el("div", "wav-dest-top");
+	destTop.appendChild(el("span", "wav-label", "OUTPUT FOLDER"));
+	destTop.appendChild(el("span", "wav-dest-file", `→ ${expectedFile}`));
+	destSec.appendChild(destTop);
+	const destRow = el("div", "wav-dest-row");
+	if (isDesktopRuntime()) {
+		const dirLabel = el("div", "wav-dest-path", outputDir || "Resolving default export folder…");
+		dirLabel.title = outputDir || "";
+		destRow.appendChild(dirLabel);
+		const chooseBtn = document.createElement("button");
+		chooseBtn.type = "button";
+		chooseBtn.className = "op op-xs";
+		chooseBtn.textContent = "Choose…";
+		chooseBtn.disabled = bouncing;
+		chooseBtn.title = "Pick destination folder for WAV cartridges and Cover Jackets";
+		chooseBtn.addEventListener("click", () => {
+			pickDesktopExportDir().then((picked) => {
+				if (picked) {
+					setOutputDir(picked);
+					announce(`export folder set to ${picked}`);
+					renderCartridgeModal();
+				}
+			});
+		});
+		destRow.appendChild(chooseBtn);
+		const openDirBtn = document.createElement("button");
+		openDirBtn.type = "button";
+		openDirBtn.className = "op op-xs";
+		openDirBtn.textContent = "Open ↗";
+		openDirBtn.disabled = !outputDir;
+		openDirBtn.title = "Open destination folder in file explorer";
+		openDirBtn.addEventListener("click", () => {
+			if (outputDir) openDesktopExportFolder(outputDir);
+		});
+		destRow.appendChild(openDirBtn);
+	} else destRow.appendChild(el("div", "wav-dest-path", "Browser Downloads folder"));
+	destSec.appendChild(destRow);
+	host.appendChild(destSec);
 	const optsRow = el("div", "wav-opts");
 	const mkCheck = (checked, labelText, onChange) => {
 		const lbl = document.createElement("label");
@@ -22712,16 +22856,84 @@ select:focus {
   white-space: nowrap;
 }
 
+.wav-preview-viewport {
+  width: 100%;
+  max-height: 250px;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.wav-preview-viewport.is-zoom {
+  overflow: auto;
+  max-height: 260px;
+}
+
 .wav-preview-canvas {
   width: 100%;
   height: auto;
-  max-height: 230px;
+  max-height: 248px;
   object-fit: contain;
   background: var(--bg);
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  image-rendering: pixelated;
+  image-rendering: auto;
+  cursor: zoom-in;
   display: block;
+}
+
+.wav-preview-canvas.is-zoom {
+  width: auto;
+  height: auto;
+  max-height: none;
+  image-rendering: pixelated;
+  cursor: zoom-out;
+}
+
+.wav-dest-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+
+.wav-dest-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wav-dest-file {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--ok);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wav-dest-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wav-dest-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text);
+  background: var(--panel-hi);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 4px 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wav-scrubber-bar {

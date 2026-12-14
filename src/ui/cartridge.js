@@ -27,20 +27,29 @@ import {
   synthesizePlaneSlot,
 } from "../core/cartridge.ts";
 import {
+  getDesktopDefaultExportDir,
   isDesktopRuntime,
+  openDesktopExportFolder,
+  pickDesktopExportDir,
   readDesktopRepoBundle,
   saveDesktopPngFile,
   saveDesktopWavFile,
+  writeDesktopExportFile,
 } from "../desktop.ts";
 import { buildCoverJacketPngBytes, renderCoverJacketToCanvas } from "./cover-jacket.js";
 import { clear, el } from "./dom.js";
 import { announce } from "./status.ts";
+
+const EXPORT_DIR_KEY = "gitwave:wav-output-dir";
 
 let modalOpen = false;
 let presetId = "archive";
 let scope = "repo"; // "file" | "repo" | "history"
 let scopeTouched = false;
 let previewTab = "frames"; // "frames" | "cover"
+let previewZoom1to1 = false;
+let outputDir = "";
+let outputDirLoaded = false;
 let includePreamble = true;
 let embedRecall = true;
 let previewIndex = 1;
@@ -52,6 +61,39 @@ let bounceStatus = "";
 let cachedFiles = [];
 let cachedMeta = null;
 let cachedScopeKey = "";
+
+async function ensureOutputDir() {
+  if (!isDesktopRuntime()) return "";
+  if (outputDirLoaded && outputDir) return outputDir;
+  try {
+    const saved = globalThis.localStorage?.getItem(EXPORT_DIR_KEY);
+    if (saved && saved.trim()) {
+      outputDir = saved.trim();
+      outputDirLoaded = true;
+      return outputDir;
+    }
+  } catch {
+    /* ignore storage failures */
+  }
+  try {
+    const defDir = await getDesktopDefaultExportDir();
+    if (defDir) outputDir = defDir;
+  } catch {
+    /* fallback to save dialog if unavailable */
+  }
+  outputDirLoaded = true;
+  return outputDir;
+}
+
+function setOutputDir(dir) {
+  outputDir = String(dir || "").trim();
+  outputDirLoaded = true;
+  try {
+    if (outputDir) globalThis.localStorage?.setItem(EXPORT_DIR_KEY, outputDir);
+  } catch {
+    /* optional */
+  }
+}
 
 export function syncCartridgeDeck() {
   const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
@@ -401,13 +443,26 @@ async function runBounce(singleFilePath = null) {
 
     const defaultName = `${slugName(targetLabel)}-${preset.id}.wav`;
 
+    let savedFullPath = defaultName;
     if (isDesktopRuntime()) {
-      const savedPath = await saveDesktopWavFile(defaultName, wavBytes);
-      if (!savedPath) {
-        bounceStatus = "Save cancelled";
-        setAgent({ activity: "idle", task: "WAV save cancelled" });
-        announce("WAV save cancelled");
-        return;
+      const dir = await ensureOutputDir();
+      if (dir) {
+        const written = await writeDesktopExportFile(dir, defaultName, wavBytes);
+        if (!written) {
+          bounceStatus = "Save failed";
+          setAgent({ activity: "idle", task: "WAV save failed" });
+          return;
+        }
+        savedFullPath = written;
+      } else {
+        const savedPath = await saveDesktopWavFile(defaultName, wavBytes);
+        if (!savedPath) {
+          bounceStatus = "Save cancelled";
+          setAgent({ activity: "idle", task: "WAV save cancelled" });
+          announce("WAV save cancelled");
+          return;
+        }
+        savedFullPath = savedPath;
       }
     } else {
       downloadBlob(defaultName, wavBytes, "audio/wav");
@@ -415,10 +470,10 @@ async function runBounce(singleFilePath = null) {
 
     const mb = (wavBytes.length / (1024 * 1024)).toFixed(2);
     bounceProgress = 1;
-    bounceStatus = `Saved ${defaultName} (${mb} MB · ${manifest.totalDurationSec}s · ${pages.length} frames)`;
+    bounceStatus = `Saved ${savedFullPath} (${mb} MB · ${formatTrackTime(manifest.totalDurationSec)} · ${pages.length} frames)`;
     startGesture("commit", { detail: `${defaultName} (${pages.length} frames)` });
     setAgent({ activity: "idle", task: `Bounced ${defaultName} (${mb} MB)` });
-    announce(`bounced ${defaultName} (${mb} MB · ${pages.length} frames)`);
+    announce(`saved ${savedFullPath} (${mb} MB)`);
   } catch (err) {
     bounceStatus = `Bounce failed: ${err instanceof Error ? err.message : String(err)}`;
     setAgent({ activity: "idle", task: "WAV bounce error" });
@@ -454,21 +509,34 @@ async function exportCoverJacket() {
       embedRecall,
     });
     const defaultName = `${slugName(meta.repoName)}-cover.png`;
+    let savedFullPath = defaultName;
     if (isDesktopRuntime()) {
-      const saved = await saveDesktopPngFile(defaultName, pngBytes);
-      if (!saved) {
-        bounceStatus = "Cover save cancelled";
-        renderCartridgeModal();
-        return;
+      const dir = await ensureOutputDir();
+      if (dir) {
+        const written = await writeDesktopExportFile(dir, defaultName, pngBytes);
+        if (!written) {
+          bounceStatus = "Cover save failed";
+          renderCartridgeModal();
+          return;
+        }
+        savedFullPath = written;
+      } else {
+        const saved = await saveDesktopPngFile(defaultName, pngBytes);
+        if (!saved) {
+          bounceStatus = "Cover save cancelled";
+          renderCartridgeModal();
+          return;
+        }
+        savedFullPath = saved;
       }
     } else {
       downloadBlob(defaultName, pngBytes, "image/png");
     }
     const kb = (pngBytes.length / 1024).toFixed(0);
-    bounceStatus = `Saved ${defaultName} (${kb} KB · GWAV + AQLX embedded)`;
+    bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX embedded)`;
     startGesture("commit", { detail: `${defaultName} (offline jacket)` });
     setAgent({ activity: "idle", task: `Exported ${defaultName}` });
-    announce(`saved Cover Jacket ${defaultName} (${kb} KB)`);
+    announce(`saved Cover Jacket: ${savedFullPath}`);
     renderCartridgeModal();
   } catch (err) {
     bounceStatus = `Cover export failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -482,7 +550,7 @@ export function openCartridgeModal() {
   bounceProgress = 0;
   syncCartridgeDeck();
   cachedScopeKey = "";
-  void ensureScopeFiles().then(() => renderCartridgeModal());
+  void Promise.all([ensureOutputDir(), ensureScopeFiles()]).then(() => renderCartridgeModal());
   renderCartridgeModal();
 }
 
@@ -492,6 +560,7 @@ export function closeCartridgeModal() {
   const elModal = document.getElementById("wavModal");
   if (elModal) elModal.hidden = true;
   syncCartridgeDeck();
+  if (isDesktopRuntime()) void ensureOutputDir();
 }
 
 export function initCartridgeModal() {
@@ -542,6 +611,7 @@ export function initCartridgeModal() {
     }
   });
   syncCartridgeDeck();
+  if (isDesktopRuntime()) void ensureOutputDir();
 }
 
 export function renderCartridgeModal() {
@@ -689,7 +759,7 @@ export function renderCartridgeModal() {
     const onlyFileBtn = document.createElement("button");
     onlyFileBtn.type = "button";
     onlyFileBtn.className = "op op-xs wav-only-btn";
-    onlyFileBtn.title = "Bounce just the currently previewed file to a compact .wav";
+    onlyFileBtn.title = "Bounce just the currently previewed file into the output folder";
     const updateOnlyBtn = (idx) => {
       const cur = pages[idx];
       const isCode = cur?.kind === "code" && cachedFiles.length > 1;
@@ -704,14 +774,41 @@ export function renderCartridgeModal() {
     });
     fileJumpRow.appendChild(onlyFileBtn);
 
+    const zoomBtn = document.createElement("button");
+    zoomBtn.type = "button";
+    zoomBtn.className = previewZoom1to1 ? "op op-xs is-active" : "op op-xs";
+    zoomBtn.textContent = previewZoom1to1 ? "fit" : "1:1";
+    zoomBtn.title = previewZoom1to1
+      ? "Fit full frame smoothly inside preview"
+      : "Inspect exact 1:1 unscaled synthesizer pixels (scrollable)";
+    zoomBtn.addEventListener("click", () => {
+      previewZoom1to1 = !previewZoom1to1;
+      renderCartridgeModal();
+    });
+    fileJumpRow.appendChild(zoomBtn);
+
     metaBar.appendChild(fileJumpRow);
     previewSec.appendChild(metaBar);
 
-    /* Crisp 1:1 native-resolution bitmap canvas */
+    /* Crisp bitmap preview viewport (smooth fit by default, click or 1:1 for native scroll) */
+    const viewport = el(
+      "div",
+      previewZoom1to1 ? "wav-preview-viewport is-zoom" : "wav-preview-viewport"
+    );
     const canvas = document.createElement("canvas");
-    canvas.className = "wav-preview-canvas";
+    canvas.className = previewZoom1to1
+      ? "wav-preview-canvas is-zoom"
+      : "wav-preview-canvas";
+    canvas.title = previewZoom1to1
+      ? "Click to fit frame to preview"
+      : "Click to inspect 1:1 native partial pixels";
+    canvas.addEventListener("click", () => {
+      previewZoom1to1 = !previewZoom1to1;
+      renderCartridgeModal();
+    });
     drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
-    previewSec.appendChild(canvas);
+    viewport.appendChild(canvas);
+    previewSec.appendChild(viewport);
 
     /* Fixed, zero-jitter scrubber strip: [Slider] [Page # / Total] [‹][›] */
     const navBar = el("div", "wav-scrubber-bar");
@@ -827,7 +924,62 @@ export function renderCartridgeModal() {
   }
   host.appendChild(previewSec);
 
-  /* 4. Options */
+  /* 4. Output Destination Folder Bar */
+  const metaName =
+    scope === "file" && cachedFiles.length === 1
+      ? cachedFiles[0].path.split("/").pop() || cachedFiles[0].path
+      : cachedMeta?.repoName ?? ctx.doc?.repo.name ?? "gitwave";
+  const expectedFile = `${slugName(metaName)}-${preset.id}.wav`;
+  const destSec = el("div", "wav-dest-box");
+  const destTop = el("div", "wav-dest-top");
+  destTop.appendChild(el("span", "wav-label", "OUTPUT FOLDER"));
+  destTop.appendChild(el("span", "wav-dest-file", `→ ${expectedFile}`));
+  destSec.appendChild(destTop);
+
+  const destRow = el("div", "wav-dest-row");
+  if (isDesktopRuntime()) {
+    const dirLabel = el(
+      "div",
+      "wav-dest-path",
+      outputDir || "Resolving default export folder…"
+    );
+    dirLabel.title = outputDir || "";
+    destRow.appendChild(dirLabel);
+
+    const chooseBtn = document.createElement("button");
+    chooseBtn.type = "button";
+    chooseBtn.className = "op op-xs";
+    chooseBtn.textContent = "Choose…";
+    chooseBtn.disabled = bouncing;
+    chooseBtn.title = "Pick destination folder for WAV cartridges and Cover Jackets";
+    chooseBtn.addEventListener("click", () => {
+      void pickDesktopExportDir().then((picked) => {
+        if (picked) {
+          setOutputDir(picked);
+          announce(`export folder set to ${picked}`);
+          renderCartridgeModal();
+        }
+      });
+    });
+    destRow.appendChild(chooseBtn);
+
+    const openDirBtn = document.createElement("button");
+    openDirBtn.type = "button";
+    openDirBtn.className = "op op-xs";
+    openDirBtn.textContent = "Open ↗";
+    openDirBtn.disabled = !outputDir;
+    openDirBtn.title = "Open destination folder in file explorer";
+    openDirBtn.addEventListener("click", () => {
+      if (outputDir) void openDesktopExportFolder(outputDir);
+    });
+    destRow.appendChild(openDirBtn);
+  } else {
+    destRow.appendChild(el("div", "wav-dest-path", "Browser Downloads folder"));
+  }
+  destSec.appendChild(destRow);
+  host.appendChild(destSec);
+
+  /* 5. Options */
   const optsRow = el("div", "wav-opts");
   const mkCheck = (checked, labelText, onChange) => {
     const lbl = document.createElement("label");
