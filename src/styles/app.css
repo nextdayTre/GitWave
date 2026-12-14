@@ -4556,6 +4556,22 @@ select:focus {
 
 /* ---- AllWave Spectral WAV Cartridge Exporter Modal ----------------------- */
 
+.op-wav-bounce {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--line));
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+}
+
+.op-wav-bounce:hover {
+  background: color-mix(in srgb, var(--ok) 22%, var(--panel));
+}
+
+.op-wav-bounce.is-bouncing {
+  color: var(--open);
+  border-color: color-mix(in srgb, var(--open) 55%, var(--line));
+  background: color-mix(in srgb, var(--open) 16%, var(--panel));
+}
+
 .wav-modal {
   position: fixed;
   right: 18px;

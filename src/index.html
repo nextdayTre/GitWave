@@ -228,27 +228,28 @@
         </div>
       </div>
 
-      <!-- 03 // TRANSPORT & SOURCE -->
-      <div class="dock-card controls" aria-label="controls">
+      <!-- 03 // WAV DECK & SOURCE -->
+      <div class="dock-card controls" aria-label="WAV cartridge deck and source">
         <div class="dock-head">
-          <span class="dock-tag">03 // TRANSPORT &amp; SOURCE</span>
+          <span class="dock-tag">03 // WAV DECK &amp; SOURCE</span>
           <span class="status" id="status" role="status" aria-live="polite"></span>
         </div>
         <div class="controls-rows">
-          <div class="group" role="group" aria-label="motion">
-            <button class="op op-play" id="lfoBtn" type="button" aria-pressed="false"
-                    title="Play the read head through history (Space)">▶ LFO</button>
-            <select id="modeSelect" aria-label="LFO motion">
-              <option value="sweep">sweep ↻</option>
-              <option value="bounce">bounce ⇄</option>
-              <option value="once">once ⏭</option>
+          <div class="group" role="group" aria-label="WAV cartridge deck">
+            <button class="op op-play op-wav-bounce" id="wavBounceBtn" type="button"
+                    title="1-click bounce to a playable 48k/24-bit AllWave WAV cartridge">● wav</button>
+            <select id="wavPresetSelect" aria-label="WAV spectrogram format" title="Spectrogram format">
+              <option value="archive" selected>Archive 1×</option>
+              <option value="harmor">Harmor 2×</option>
             </select>
-            <select id="rateSelect" aria-label="LFO rate">
-              <option value="1">1/s</option>
-              <option value="2">2/s</option>
-              <option value="4" selected>4/s</option>
-              <option value="8">8/s</option>
+            <select id="wavScopeSelect" aria-label="WAV source payload" title="Source payload to synthesize">
+              <option value="repo">Repo</option>
+              <option value="file">File</option>
+              <option value="history">History</option>
             </select>
+            <button class="op op-xs" id="wavBtn" type="button"
+                    title="Preview bitmap spectrogram frames and cartridge options">preview</button>
+            <span class="group-sep" aria-hidden="true"></span>
             <select id="spanSelect" aria-label="Window span">
               <option value="7d">7d</option>
               <option value="30d">30d</option>
@@ -272,7 +273,6 @@
             <button class="op op-xs" id="openBtn" type="button" title="Open a .gitwave snapshot or WAV cartridge">open</button>
             <input id="openFile" type="file" accept=".gitwave,.json,.wav,application/json,audio/wav" hidden />
             <button class="op op-xs" id="saveBtn" type="button" title="Save the loaded document as .gitwave">save</button>
-            <button class="op op-xs" id="wavBtn" type="button" title="Bounce repository or file to a playable AllWave WAV cartridge">wav</button>
             <button class="op op-xs" id="linkBtn" type="button" title="Copy a link to this exact view">link</button>
           </div>
         </div>

@@ -34,6 +34,7 @@ import { announce } from "./status.ts";
 let modalOpen = false;
 let presetId = "archive";
 let scope = "repo"; // "file" | "repo" | "history"
+let scopeTouched = false;
 let includePreamble = true;
 let embedRecall = true;
 let previewIndex = 1; // default to Cover or first code page
@@ -45,6 +46,57 @@ let bounceStatus = "";
 let cachedFiles = [];
 let cachedMeta = null;
 let cachedScopeKey = "";
+
+export function syncCartridgeDeck() {
+  const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
+  const activeFile = activePreviewFile();
+
+  if (!scopeTouched) {
+    if (activeFile) scope = "file";
+    else if (desktop) scope = "repo";
+    else scope = "history";
+  } else {
+    if (scope === "repo" && !desktop) scope = "history";
+    if (scope === "file" && !activeFile) scope = desktop ? "repo" : "history";
+  }
+
+  const presetSel = document.getElementById("wavPresetSelect");
+  if (presetSel instanceof HTMLSelectElement) {
+    presetSel.value = presetId;
+    presetSel.disabled = bouncing;
+  }
+
+  const scopeSel = document.getElementById("wavScopeSelect");
+  if (scopeSel instanceof HTMLSelectElement) {
+    const repoOpt = scopeSel.querySelector('option[value="repo"]');
+    const fileOpt = scopeSel.querySelector('option[value="file"]');
+    if (repoOpt instanceof HTMLOptionElement) {
+      repoOpt.hidden = !desktop;
+      repoOpt.disabled = !desktop;
+    }
+    if (fileOpt instanceof HTMLOptionElement) {
+      fileOpt.hidden = !activeFile;
+      fileOpt.disabled = !activeFile;
+      fileOpt.textContent = activeFile
+        ? `File (${activeFile.path.split("/").pop()})`
+        : "File";
+    }
+    scopeSel.value = scope;
+    scopeSel.disabled = bouncing;
+  }
+
+  const bounceBtn = document.getElementById("wavBounceBtn");
+  if (bounceBtn instanceof HTMLButtonElement) {
+    bounceBtn.classList.toggle("is-bouncing", bouncing);
+    bounceBtn.textContent = bouncing ? "■ stop" : "● wav";
+    bounceBtn.setAttribute("aria-pressed", bouncing ? "true" : "false");
+  }
+
+  const previewBtn = document.getElementById("wavBtn");
+  if (previewBtn instanceof HTMLButtonElement) {
+    previewBtn.setAttribute("aria-pressed", modalOpen ? "true" : "false");
+  }
+}
 
 function activePreviewFile() {
   if (
@@ -260,7 +312,12 @@ function downloadWavBlob(filename, wavBytes) {
 }
 
 async function runBounce() {
-  if (bouncing || !cachedFiles.length) return;
+  if (bouncing) return;
+  await ensureScopeFiles();
+  if (!cachedFiles.length) {
+    announce("no source files ready to bounce");
+    return;
+  }
   const preset = getCartridgePreset(presetId);
   const pages = buildActivePages();
   const meta = cachedMeta ?? {
@@ -274,7 +331,9 @@ async function runBounce() {
   bounceProgress = 0;
   bounceStatus = `Synthesizing 0 / ${pages.length} frames…`;
   setAgent({ activity: "syncing", task: `Bouncing ${meta.repoName} WAV (${preset.id})` });
+  syncCartridgeDeck();
   renderCartridgeModal();
+  announce(`bouncing ${meta.repoName} (${preset.label})…`);
 
   try {
     const freqs = buildLinearFreqGrid(preset.partials, preset.fMinHz, preset.fMaxHz);
@@ -290,11 +349,13 @@ async function runBounce() {
       if (cancelBounce) {
         bounceStatus = "Bounce cancelled";
         setAgent({ activity: "idle", task: "WAV bounce cancelled" });
+        announce("WAV bounce cancelled");
         return;
       }
       bounceStatus = `Synthesizing ${i + 1} / ${pages.length} (${pages[i].path})…`;
       bounceProgress = i / pages.length;
-      renderCartridgeModal();
+      if (modalOpen) renderCartridgeModal();
+      else announce(`bouncing ${i + 1}/${pages.length}…`);
       /* Yield one macrotask so UI & cancel button stay silky responsive */
       await new Promise((r) => setTimeout(r, 0));
 
@@ -306,12 +367,13 @@ async function runBounce() {
     if (cancelBounce) {
       bounceStatus = "Bounce cancelled";
       setAgent({ activity: "idle", task: "WAV bounce cancelled" });
+      announce("WAV bounce cancelled");
       return;
     }
 
     bounceStatus = "Encoding 24-bit RIFF + AQLX cartridge…";
     bounceProgress = 0.96;
-    renderCartridgeModal();
+    if (modalOpen) renderCartridgeModal();
     await new Promise((r) => setTimeout(r, 0));
 
     const snapshotJson = embedRecall && ctx.doc ? JSON.stringify(ctx.doc) : null;
@@ -337,6 +399,7 @@ async function runBounce() {
       if (!savedPath) {
         bounceStatus = "Save cancelled";
         setAgent({ activity: "idle", task: "WAV save cancelled" });
+        announce("WAV save cancelled");
         return;
       }
       savedLabel = savedPath;
@@ -349,12 +412,14 @@ async function runBounce() {
     bounceStatus = `Saved ${defaultName} (${mb} MB · ${manifest.totalDurationSec}s · ${pages.length} frames)`;
     startGesture("commit", { detail: `${defaultName} (${pages.length} frames)` });
     setAgent({ activity: "idle", task: `Bounced ${defaultName} (${mb} MB)` });
-    announce(`bounced WAV cartridge: ${savedLabel}`);
+    announce(`bounced ${defaultName} (${mb} MB · ${pages.length} frames)`);
   } catch (err) {
     bounceStatus = `Bounce failed: ${err instanceof Error ? err.message : String(err)}`;
     setAgent({ activity: "idle", task: "WAV bounce error" });
+    announce(bounceStatus);
   } finally {
     bouncing = false;
+    syncCartridgeDeck();
     renderCartridgeModal();
   }
 }
@@ -363,10 +428,7 @@ export function openCartridgeModal() {
   modalOpen = true;
   bounceStatus = "";
   bounceProgress = 0;
-  const activeFile = activePreviewFile();
-  if (activeFile) scope = "file";
-  else if (isDesktopRuntime() && ctx.liveSync?.repoPath) scope = "repo";
-  else scope = "history";
+  syncCartridgeDeck();
   cachedScopeKey = "";
   void ensureScopeFiles().then(() => renderCartridgeModal());
   renderCartridgeModal();
@@ -374,13 +436,46 @@ export function openCartridgeModal() {
 
 export function closeCartridgeModal() {
   if (!modalOpen) return;
-  if (bouncing) cancelBounce = true;
   modalOpen = false;
   const elModal = document.getElementById("wavModal");
   if (elModal) elModal.hidden = true;
+  syncCartridgeDeck();
 }
 
 export function initCartridgeModal() {
+  const bounceBtn = document.getElementById("wavBounceBtn");
+  if (bounceBtn) {
+    bounceBtn.addEventListener("click", () => {
+      if (bouncing) {
+        cancelBounce = true;
+        return;
+      }
+      cachedScopeKey = "";
+      void runBounce();
+    });
+  }
+
+  const presetSel = document.getElementById("wavPresetSelect");
+  if (presetSel instanceof HTMLSelectElement) {
+    presetSel.addEventListener("change", () => {
+      presetId = presetSel.value === "harmor" ? "harmor" : "archive";
+      syncCartridgeDeck();
+      if (modalOpen) renderCartridgeModal();
+    });
+  }
+
+  const scopeSel = document.getElementById("wavScopeSelect");
+  if (scopeSel instanceof HTMLSelectElement) {
+    scopeSel.addEventListener("change", () => {
+      const v = scopeSel.value;
+      scope = v === "file" || v === "repo" || v === "history" ? v : "history";
+      scopeTouched = true;
+      cachedScopeKey = "";
+      syncCartridgeDeck();
+      if (modalOpen) void ensureScopeFiles().then(() => renderCartridgeModal());
+    });
+  }
+
   const btn = document.getElementById("wavBtn");
   if (btn) {
     btn.addEventListener("click", () => {
@@ -394,6 +489,7 @@ export function initCartridgeModal() {
       closeCartridgeModal();
     }
   });
+  syncCartridgeDeck();
 }
 
 export function renderCartridgeModal() {
@@ -434,6 +530,7 @@ export function renderCartridgeModal() {
     b.appendChild(el("span", "wav-choice-sub", p.tagline));
     b.addEventListener("click", () => {
       presetId = id;
+      syncCartridgeDeck();
       renderCartridgeModal();
     });
     toggleGroup.appendChild(b);
@@ -460,7 +557,9 @@ export function renderCartridgeModal() {
     sb.textContent = sc.label;
     sb.addEventListener("click", () => {
       scope = sc.id;
+      scopeTouched = true;
       cachedScopeKey = "";
+      syncCartridgeDeck();
       void ensureScopeFiles().then(() => renderCartridgeModal());
     });
     scopeBtns.appendChild(sb);
