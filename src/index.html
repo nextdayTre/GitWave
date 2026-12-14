@@ -269,9 +269,10 @@
                     title="Show pull-request markers and tension">PRs</button>
             <span class="group-sep" aria-hidden="true"></span>
             <button class="op op-xs" id="demoBtn" type="button" title="Reload the bundled demo history">demo</button>
-            <button class="op op-xs" id="openBtn" type="button" title="Open a .gitwave snapshot">open</button>
-            <input id="openFile" type="file" accept=".gitwave,.json,application/json" hidden />
+            <button class="op op-xs" id="openBtn" type="button" title="Open a .gitwave snapshot or WAV cartridge">open</button>
+            <input id="openFile" type="file" accept=".gitwave,.json,.wav,application/json,audio/wav" hidden />
             <button class="op op-xs" id="saveBtn" type="button" title="Save the loaded document as .gitwave">save</button>
+            <button class="op op-xs" id="wavBtn" type="button" title="Bounce repository or file to a playable AllWave WAV cartridge">wav</button>
             <button class="op op-xs" id="linkBtn" type="button" title="Copy a link to this exact view">link</button>
           </div>
         </div>
@@ -283,6 +284,7 @@
 
 <aside class="tour-card" id="tourCard" hidden aria-label="Welcome walkthrough"></aside>
 <aside class="agent-pod" id="agentPod" hidden aria-label="Floating agent oscillator"></aside>
+<aside class="wav-modal" id="wavModal" hidden role="dialog" aria-label="Bounce to AllWave WAV Cartridge"></aside>
 
 <aside class="help-panel" id="helpPanel" hidden aria-label="Help">
   <button class="op op-xs help-close" id="helpClose" type="button" aria-label="Close help">×</button>

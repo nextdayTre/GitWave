@@ -99,6 +99,47 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn read_repo_bundle_files(
+    repo_path: String,
+    path_filter: Option<String>,
+    max_files: Option<usize>,
+    max_total_bytes: Option<usize>,
+) -> Result<Value, String> {
+    let mf = max_files.unwrap_or(32).clamp(1, 200);
+    let mb = max_total_bytes.unwrap_or(160 * 1024).clamp(4096, 1024 * 1024);
+    tauri::async_runtime::spawn_blocking(move || {
+        git_engine::read_repo_bundle_files(&PathBuf::from(repo_path), path_filter.as_deref(), mf, mb)
+    })
+    .await
+    .map_err(|e| format!("bundle read failed: {e}"))?
+}
+
+#[tauri::command]
+async fn save_wav_file(
+    app: AppHandle,
+    default_name: String,
+    data_base64: String,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("WAV Audio Cartridge", &["wav"])
+        .save_file(move |picked| {
+            let out = picked.and_then(|f| f.into_path().ok());
+            let _ = tx.send(out);
+        });
+    let Some(path) = rx.recv().map_err(|_| "save dialog cancelled".to_string())? else {
+        return Ok(None);
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || git_engine::decode_base64(&data_base64))
+        .await
+        .map_err(|e| format!("decode failed: {e}"))??;
+    std::fs::write(&path, &bytes).map_err(|e| format!("failed to write wav: {e}"))?;
+    Ok(Some(git_engine::normalize_path_str(&path)))
+}
+
+#[tauri::command]
 async fn pick_workspace_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog().file().pick_folder(move |folder| {
@@ -168,7 +209,9 @@ fn main() {
             pick_workspace_folder,
             git_sync_action,
             get_pages_status,
-            open_external_url
+            open_external_url,
+            read_repo_bundle_files,
+            save_wav_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitWave Desktop");

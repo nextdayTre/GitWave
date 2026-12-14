@@ -9356,6 +9356,1394 @@ function startDepthScan() {
 	if (ctx.reducedMotion) return;
 	ctx.depthScan = performance.now();
 }
+// src/core/cartridge.ts
+var CARTRIDGE_PRESETS = Object.freeze({
+	archive: Object.freeze({
+		id: "archive",
+		label: "Archive Microfiche",
+		tagline: "Dense 1x storage (~24 lines/page · 320 partials · 48k/24-bit)",
+		partials: 320,
+		fMinHz: 400,
+		fMaxHz: 18400,
+		scaleX: 2,
+		scaleY: 1,
+		gapX: 3,
+		gapY: 4,
+		padX: 16,
+		padY: 14,
+		maxCols: 64,
+		maxBodyLines: 24,
+		colsPerSec: 50,
+		sampleRate: 48e3,
+		bitDepth: 24,
+		slotGapMs: 12
+	}),
+	harmor: Object.freeze({
+		id: "harmor",
+		label: "Harmor Crisp",
+		tagline: "Eye-readable 2x CRT scale (~10 lines/page · 256 partials · 48k/24-bit)",
+		partials: 256,
+		fMinHz: 400,
+		fMaxHz: 16400,
+		scaleX: 2,
+		scaleY: 2,
+		gapX: 4,
+		gapY: 5,
+		padX: 16,
+		padY: 14,
+		maxCols: 44,
+		maxBodyLines: 10,
+		colsPerSec: 52,
+		sampleRate: 48e3,
+		bitDepth: 24,
+		slotGapMs: 12
+	})
+});
+function getCartridgePreset(id) {
+	return id === "harmor" ? CARTRIDGE_PRESETS.harmor : CARTRIDGE_PRESETS.archive;
+}
+/**
+* Deterministic 95-char printable ASCII 5x7 monospace bitmap font (0x20-0x7E).
+* Zero OS font drift; lowercase bowls aligned consistently to x-height (row 2).
+*/
+var FONT_5X7 = Object.freeze({
+	" ": [
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	],
+	"!": [
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00000",
+		"00100"
+	],
+	"\"": [
+		"01010",
+		"01010",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	],
+	"#": [
+		"01010",
+		"01010",
+		"11111",
+		"01010",
+		"11111",
+		"01010",
+		"01010"
+	],
+	"$": [
+		"00100",
+		"01111",
+		"10100",
+		"01110",
+		"00101",
+		"11110",
+		"00100"
+	],
+	"%": [
+		"11001",
+		"11010",
+		"00010",
+		"00100",
+		"01000",
+		"01011",
+		"10011"
+	],
+	"&": [
+		"01100",
+		"10010",
+		"10100",
+		"01000",
+		"10101",
+		"10010",
+		"01101"
+	],
+	"'": [
+		"00100",
+		"00100",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	],
+	"(": [
+		"00010",
+		"00100",
+		"01000",
+		"01000",
+		"01000",
+		"00100",
+		"00010"
+	],
+	")": [
+		"01000",
+		"00100",
+		"00010",
+		"00010",
+		"00010",
+		"00100",
+		"01000"
+	],
+	"*": [
+		"00000",
+		"10101",
+		"01110",
+		"11111",
+		"01110",
+		"10101",
+		"00000"
+	],
+	"+": [
+		"00000",
+		"00100",
+		"00100",
+		"11111",
+		"00100",
+		"00100",
+		"00000"
+	],
+	",": [
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00100",
+		"01000"
+	],
+	"-": [
+		"00000",
+		"00000",
+		"00000",
+		"11111",
+		"00000",
+		"00000",
+		"00000"
+	],
+	".": [
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"01100",
+		"01100"
+	],
+	"/": [
+		"00001",
+		"00010",
+		"00010",
+		"00100",
+		"01000",
+		"01000",
+		"10000"
+	],
+	"0": [
+		"01110",
+		"10001",
+		"10011",
+		"10101",
+		"11001",
+		"10001",
+		"01110"
+	],
+	"1": [
+		"00100",
+		"01100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"01110"
+	],
+	"2": [
+		"01110",
+		"10001",
+		"00001",
+		"00110",
+		"01000",
+		"10000",
+		"11111"
+	],
+	"3": [
+		"11110",
+		"00001",
+		"00001",
+		"01110",
+		"00001",
+		"00001",
+		"11110"
+	],
+	"4": [
+		"00010",
+		"00110",
+		"01010",
+		"10010",
+		"11111",
+		"00010",
+		"00010"
+	],
+	"5": [
+		"11111",
+		"10000",
+		"11110",
+		"00001",
+		"00001",
+		"10001",
+		"01110"
+	],
+	"6": [
+		"01110",
+		"10000",
+		"11110",
+		"10001",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"7": [
+		"11111",
+		"00001",
+		"00010",
+		"00100",
+		"01000",
+		"01000",
+		"01000"
+	],
+	"8": [
+		"01110",
+		"10001",
+		"10001",
+		"01110",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"9": [
+		"01110",
+		"10001",
+		"10001",
+		"01111",
+		"00001",
+		"00001",
+		"01110"
+	],
+	":": [
+		"00000",
+		"00100",
+		"00100",
+		"00000",
+		"00100",
+		"00100",
+		"00000"
+	],
+	";": [
+		"00000",
+		"00100",
+		"00100",
+		"00000",
+		"00100",
+		"00100",
+		"01000"
+	],
+	"<": [
+		"00010",
+		"00100",
+		"01000",
+		"10000",
+		"01000",
+		"00100",
+		"00010"
+	],
+	"=": [
+		"00000",
+		"00000",
+		"11111",
+		"00000",
+		"11111",
+		"00000",
+		"00000"
+	],
+	">": [
+		"01000",
+		"00100",
+		"00010",
+		"00001",
+		"00010",
+		"00100",
+		"01000"
+	],
+	"?": [
+		"01110",
+		"10001",
+		"00010",
+		"00100",
+		"00100",
+		"00000",
+		"00100"
+	],
+	"@": [
+		"01110",
+		"10001",
+		"10111",
+		"10101",
+		"10110",
+		"10000",
+		"01110"
+	],
+	"A": [
+		"01110",
+		"10001",
+		"10001",
+		"11111",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"B": [
+		"11110",
+		"10001",
+		"10001",
+		"11110",
+		"10001",
+		"10001",
+		"11110"
+	],
+	"C": [
+		"01110",
+		"10001",
+		"10000",
+		"10000",
+		"10000",
+		"10001",
+		"01110"
+	],
+	"D": [
+		"11100",
+		"10010",
+		"10001",
+		"10001",
+		"10001",
+		"10010",
+		"11100"
+	],
+	"E": [
+		"11111",
+		"10000",
+		"10000",
+		"11110",
+		"10000",
+		"10000",
+		"11111"
+	],
+	"F": [
+		"11111",
+		"10000",
+		"10000",
+		"11110",
+		"10000",
+		"10000",
+		"10000"
+	],
+	"G": [
+		"01110",
+		"10001",
+		"10000",
+		"10111",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"H": [
+		"10001",
+		"10001",
+		"10001",
+		"11111",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"I": [
+		"01110",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"01110"
+	],
+	"J": [
+		"00111",
+		"00010",
+		"00010",
+		"00010",
+		"10010",
+		"10010",
+		"01100"
+	],
+	"K": [
+		"10001",
+		"10010",
+		"10100",
+		"11000",
+		"10100",
+		"10010",
+		"10001"
+	],
+	"L": [
+		"10000",
+		"10000",
+		"10000",
+		"10000",
+		"10000",
+		"10000",
+		"11111"
+	],
+	"M": [
+		"10001",
+		"11011",
+		"10101",
+		"10101",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"N": [
+		"10001",
+		"11001",
+		"10101",
+		"10011",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"O": [
+		"01110",
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"P": [
+		"11110",
+		"10001",
+		"10001",
+		"11110",
+		"10000",
+		"10000",
+		"10000"
+	],
+	"Q": [
+		"01110",
+		"10001",
+		"10001",
+		"10001",
+		"10101",
+		"10010",
+		"01101"
+	],
+	"R": [
+		"11110",
+		"10001",
+		"10001",
+		"11110",
+		"10100",
+		"10010",
+		"10001"
+	],
+	"S": [
+		"01111",
+		"10000",
+		"10000",
+		"01110",
+		"00001",
+		"00001",
+		"11110"
+	],
+	"T": [
+		"11111",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100"
+	],
+	"U": [
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"V": [
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"10001",
+		"01010",
+		"00100"
+	],
+	"W": [
+		"10001",
+		"10001",
+		"10001",
+		"10101",
+		"10101",
+		"11011",
+		"10001"
+	],
+	"X": [
+		"10001",
+		"10001",
+		"01010",
+		"00100",
+		"01010",
+		"10001",
+		"10001"
+	],
+	"Y": [
+		"10001",
+		"10001",
+		"01010",
+		"00100",
+		"00100",
+		"00100",
+		"00100"
+	],
+	"Z": [
+		"11111",
+		"00001",
+		"00010",
+		"00100",
+		"01000",
+		"10000",
+		"11111"
+	],
+	"[": [
+		"01110",
+		"01000",
+		"01000",
+		"01000",
+		"01000",
+		"01000",
+		"01110"
+	],
+	"\\": [
+		"10000",
+		"01000",
+		"01000",
+		"00100",
+		"00010",
+		"00010",
+		"00001"
+	],
+	"]": [
+		"01110",
+		"00010",
+		"00010",
+		"00010",
+		"00010",
+		"00010",
+		"01110"
+	],
+	"^": [
+		"00100",
+		"01010",
+		"10001",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	],
+	"_": [
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"11111"
+	],
+	"`": [
+		"01000",
+		"00100",
+		"00000",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	],
+	"a": [
+		"00000",
+		"00000",
+		"01110",
+		"00001",
+		"01111",
+		"10001",
+		"01111"
+	],
+	"b": [
+		"10000",
+		"10000",
+		"11110",
+		"10001",
+		"10001",
+		"10001",
+		"11110"
+	],
+	"c": [
+		"00000",
+		"00000",
+		"01110",
+		"10000",
+		"10000",
+		"10001",
+		"01110"
+	],
+	"d": [
+		"00001",
+		"00001",
+		"01111",
+		"10001",
+		"10001",
+		"10001",
+		"01111"
+	],
+	"e": [
+		"00000",
+		"00000",
+		"01110",
+		"10001",
+		"11111",
+		"10000",
+		"01110"
+	],
+	"f": [
+		"00110",
+		"01001",
+		"01000",
+		"11100",
+		"01000",
+		"01000",
+		"01000"
+	],
+	"g": [
+		"00000",
+		"00000",
+		"01111",
+		"10001",
+		"01111",
+		"00001",
+		"01110"
+	],
+	"h": [
+		"10000",
+		"10000",
+		"11110",
+		"10001",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"i": [
+		"00100",
+		"00000",
+		"01100",
+		"00100",
+		"00100",
+		"00100",
+		"01110"
+	],
+	"j": [
+		"00010",
+		"00000",
+		"00110",
+		"00010",
+		"00010",
+		"10010",
+		"01100"
+	],
+	"k": [
+		"10000",
+		"10000",
+		"10010",
+		"10100",
+		"11000",
+		"10100",
+		"10010"
+	],
+	"l": [
+		"01100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"01110"
+	],
+	"m": [
+		"00000",
+		"00000",
+		"11010",
+		"10101",
+		"10101",
+		"10101",
+		"10001"
+	],
+	"n": [
+		"00000",
+		"00000",
+		"11110",
+		"10001",
+		"10001",
+		"10001",
+		"10001"
+	],
+	"o": [
+		"00000",
+		"00000",
+		"01110",
+		"10001",
+		"10001",
+		"10001",
+		"01110"
+	],
+	"p": [
+		"00000",
+		"00000",
+		"11110",
+		"10001",
+		"11110",
+		"10000",
+		"10000"
+	],
+	"q": [
+		"00000",
+		"00000",
+		"01111",
+		"10001",
+		"01111",
+		"00001",
+		"00001"
+	],
+	"r": [
+		"00000",
+		"00000",
+		"10110",
+		"11001",
+		"10000",
+		"10000",
+		"10000"
+	],
+	"s": [
+		"00000",
+		"00000",
+		"01111",
+		"10000",
+		"01110",
+		"00001",
+		"11110"
+	],
+	"t": [
+		"01000",
+		"01000",
+		"11110",
+		"01000",
+		"01000",
+		"01001",
+		"00110"
+	],
+	"u": [
+		"00000",
+		"00000",
+		"10001",
+		"10001",
+		"10001",
+		"10011",
+		"01101"
+	],
+	"v": [
+		"00000",
+		"00000",
+		"10001",
+		"10001",
+		"10001",
+		"01010",
+		"00100"
+	],
+	"w": [
+		"00000",
+		"00000",
+		"10001",
+		"10001",
+		"10101",
+		"10101",
+		"01010"
+	],
+	"x": [
+		"00000",
+		"00000",
+		"10001",
+		"01010",
+		"00100",
+		"01010",
+		"10001"
+	],
+	"y": [
+		"00000",
+		"00000",
+		"10001",
+		"10001",
+		"01111",
+		"00001",
+		"01110"
+	],
+	"z": [
+		"00000",
+		"00000",
+		"11111",
+		"00010",
+		"00100",
+		"01000",
+		"11111"
+	],
+	"{": [
+		"00010",
+		"00100",
+		"00100",
+		"01000",
+		"00100",
+		"00100",
+		"00010"
+	],
+	"|": [
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100",
+		"00100"
+	],
+	"}": [
+		"01000",
+		"00100",
+		"00100",
+		"00010",
+		"00100",
+		"00100",
+		"01000"
+	],
+	"~": [
+		"00000",
+		"01001",
+		"10110",
+		"00000",
+		"00000",
+		"00000",
+		"00000"
+	]
+});
+var CRC_TABLE = (() => {
+	const t = /* @__PURE__ */ new Uint16Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n << 8;
+		for (let k = 0; k < 8; k++) c = c & 32768 ? (c << 1 ^ 4129) & 65535 : c << 1 & 65535;
+		t[n] = c;
+	}
+	return t;
+})();
+function crc16(bytes, start = 0, end = bytes.length) {
+	let c = 65535;
+	for (let i = start; i < end; i++) c = c << 8 & 65535 ^ CRC_TABLE[(c >> 8 ^ bytes[i]) & 255];
+	return c;
+}
+function crc16Hex(text) {
+	return crc16(new TextEncoder().encode(text)).toString(16).toUpperCase().padStart(4, "0");
+}
+var L2_MAGIC_0 = 83;
+var L2_MAGIC_1 = 84;
+var L2_VERSION = 1;
+var L2_FLAG_LINEAR_AXIS = 4;
+var L2_FLAG_PILOTS = 32;
+var PREAMBLE_ROWS = 32;
+var PREAMBLE_COLS = 16;
+function encodeAllWaveL2Header(params) {
+	const u16 = (v) => [v & 255, v >> 8 & 255];
+	const u32 = (v) => [
+		v & 255,
+		v >>> 8 & 255,
+		v >>> 16 & 255,
+		v >>> 24 & 255
+	];
+	const flags = L2_FLAG_LINEAR_AXIS | (params.pilots !== false ? L2_FLAG_PILOTS : 0);
+	const body = Uint8Array.from([
+		L2_MAGIC_0,
+		L2_MAGIC_1,
+		L2_VERSION,
+		flags,
+		...u16(Math.max(1, Math.round(params.rows))),
+		...u16(Math.max(1, Math.round(params.cols))),
+		...u16(Math.max(1, Math.min(65535, Math.round(params.slotDurS * 1e3)))),
+		...u16(Math.max(0, Math.min(65535, Math.round(params.numSlots)))),
+		...u16(800),
+		Math.round(178.5),
+		255,
+		255,
+		...u32((params.seed ?? 1196900694) >>> 0),
+		0
+	]);
+	const sum = crc16(body);
+	const out = /* @__PURE__ */ new Uint8Array(64);
+	out.set(body.subarray(0, 62));
+	out[62] = sum & 255;
+	out[63] = sum >> 8 & 255;
+	let s = (sum | 1) >>> 0;
+	for (let i = body.length; i < 62; i++) {
+		s = s * 1664525 + 1013904223 >>> 0;
+		out[i] = s >>> 16 & 255;
+	}
+	return out;
+}
+function buildPreamblePlane(l2Bytes, P, C) {
+	const plane = new Float32Array(P * C);
+	const guard = Math.max(2, Math.round(P * .04));
+	const lo = guard;
+	const span = Math.max(lo + PREAMBLE_ROWS, P - guard) - lo;
+	const colStep = C / PREAMBLE_COLS;
+	for (let r = 0; r < PREAMBLE_ROWS; r++) {
+		const r0 = lo + Math.floor(r * span / PREAMBLE_ROWS);
+		const r1 = Math.max(r0 + 1, lo + Math.floor((r + 1) * span / PREAMBLE_ROWS));
+		const off = Math.min(P - 2, Math.max(1, Math.floor((r0 + r1) * .5))) * C;
+		for (let c = 0; c < PREAMBLE_COLS; c++) {
+			const bitIdx = r * PREAMBLE_COLS + c;
+			if (!(l2Bytes[bitIdx >> 3] >> 7 - (bitIdx & 7) & 1)) continue;
+			const c0 = Math.floor(c * colStep);
+			const c1 = Math.max(c0 + 1, Math.min(C, Math.floor((c + 1) * colStep)));
+			for (let cc = c0; cc < c1; cc++) plane[off + cc] = 1;
+		}
+	}
+	if (P >= 8) for (let c = 0; c < C; c++) {
+		plane[c] = .85;
+		plane[(P - 1) * C + c] = .85;
+	}
+	return plane;
+}
+function sanitizeAsciiLine(raw) {
+	return String(raw ?? "").replace(/\t/g, "  ").replace(/\r/g, "").replace(/[^\x20-\x7E]/g, "?");
+}
+function wrapCodeLines(content, maxCols) {
+	const width = Math.max(16, maxCols);
+	const rawLines = String(content ?? "").replace(/\r\n/g, "\n").split("\n");
+	const out = [];
+	for (const raw of rawLines) {
+		const clean = sanitizeAsciiLine(raw);
+		if (clean.length <= width) {
+			out.push(clean);
+			continue;
+		}
+		let pos = 0;
+		let first = true;
+		while (pos < clean.length) {
+			const limit = first ? width : width - 2;
+			const slice = clean.slice(pos, pos + limit);
+			out.push(first ? slice : `> ${slice}`);
+			pos += limit;
+			first = false;
+		}
+	}
+	return out;
+}
+function buildCartridgePages(input) {
+	const { preset } = input;
+	const sha7 = (input.headSha || "0000000").slice(0, 7);
+	const dateStr = (input.snapshotAt || "").slice(0, 19).replace("T", " ");
+	const pages = [];
+	const codePages = [];
+	const sortedFiles = [...input.files].sort((a, b) => a.path.localeCompare(b.path));
+	for (const file of sortedFiles) {
+		const wrapped = wrapCodeLines(file.content, preset.maxCols);
+		const totalPages = Math.max(1, Math.ceil(wrapped.length / preset.maxBodyLines));
+		for (let p = 0; p < totalPages; p++) {
+			const chunk = wrapped.slice(p * preset.maxBodyLines, (p + 1) * preset.maxBodyLines);
+			const bodyText = chunk.join("\n");
+			const pageCrc = crc16Hex(`${file.path}#${p + 1}\n${bodyText}`);
+			const rightTag = `${`[${p + 1}/${totalPages}]`} ${pageCrc}`;
+			const maxPathLen = Math.max(8, preset.maxCols - rightTag.length - 1);
+			const header = `${(file.path.length > maxPathLen ? `..${file.path.slice(file.path.length - maxPathLen + 2)}` : file.path).padEnd(maxPathLen, " ")} ${rightTag}`;
+			const rule = "-".repeat(preset.maxCols);
+			codePages.push({
+				id: `${file.path}#p${p + 1}`,
+				kind: "code",
+				path: file.path,
+				page: p + 1,
+				totalPages,
+				crc16: pageCrc,
+				lines: [
+					header,
+					rule,
+					...chunk
+				]
+			});
+		}
+	}
+	if (input.includePreamble !== false) pages.push({
+		id: "slot-0-preamble",
+		kind: "preamble",
+		path: "ALLWAVE-L2-PREAMBLE",
+		page: 1,
+		totalPages: 1,
+		crc16: "0000",
+		lines: []
+	});
+	const coverLines = [
+		`GITWAVE // ALLWAVE WAV CARTRIDGE`,
+		"=".repeat(preset.maxCols),
+		`REPO:   ${sanitizeAsciiLine(input.repoName)}`,
+		`BRANCH: ${sanitizeAsciiLine(input.branch || "main")}  SHA: ${sha7}`,
+		`DATE:   ${sanitizeAsciiLine(dateStr || "offline")}`,
+		`MODE:   ${preset.id.toUpperCase()} (${preset.partials}p ${preset.fMinHz}-${preset.fMaxHz}Hz)`,
+		`FILES:  ${sortedFiles.length}  PAGES: ${codePages.length}`
+	];
+	const coverCrc = crc16Hex(coverLines.join("\n"));
+	pages.push({
+		id: "slot-1-cover",
+		kind: "cover",
+		path: "COVER",
+		page: 1,
+		totalPages: 1,
+		crc16: coverCrc,
+		lines: coverLines,
+		waveLevels: input.waveLevels
+	});
+	pages.push(...codePages);
+	return pages;
+}
+function frameColumnCount(preset) {
+	const cellW = 5 * preset.scaleX + preset.gapX;
+	return preset.padX * 2 + preset.maxCols * cellW;
+}
+function rasterizePageToPlane(page, preset, l2Header) {
+	const P = preset.partials;
+	if (page.kind === "preamble") {
+		const C = Math.max(64, Math.round(preset.colsPerSec * 1));
+		return {
+			plane: buildPreamblePlane(l2Header ?? encodeAllWaveL2Header({
+				rows: P,
+				cols: frameColumnCount(preset),
+				slotDurS: frameColumnCount(preset) / preset.colsPerSec,
+				numSlots: 1
+			}), P, C),
+			P,
+			C,
+			durationS: 1,
+			fillRatio: .08
+		};
+	}
+	const C = frameColumnCount(preset);
+	const plane = new Float32Array(P * C);
+	const cellW = 5 * preset.scaleX + preset.gapX;
+	const cellH = 7 * preset.scaleY + preset.gapY;
+	let active = 0;
+	for (let li = 0; li < page.lines.length; li++) {
+		const topY = preset.padY + li * cellH;
+		if (topY + 7 * preset.scaleY >= P - preset.padY) break;
+		const line = page.lines[li];
+		const lim = Math.min(line.length, preset.maxCols);
+		for (let ci = 0; ci < lim; ci++) {
+			const glyph = FONT_5X7[line[ci]] ?? FONT_5X7[" "];
+			const baseX = preset.padX + ci * cellW;
+			for (let gy = 0; gy < 7; gy++) {
+				const rowBits = glyph[gy];
+				for (let gx = 0; gx < 5; gx++) {
+					if (rowBits[gx] !== "1") continue;
+					for (let sy = 0; sy < preset.scaleY; sy++) {
+						const tdY = topY + gy * preset.scaleY + sy;
+						const p = P - 1 - tdY;
+						if (p < 0 || p >= P) continue;
+						const rowOff = p * C;
+						for (let sx = 0; sx < preset.scaleX; sx++) {
+							const c = baseX + gx * preset.scaleX + sx;
+							if (c >= 0 && c < C) {
+								plane[rowOff + c] = 1;
+								active += 1;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if (page.kind === "cover" && page.waveLevels && page.waveLevels.length >= 2) {
+		const levels = page.waveLevels;
+		const bandLo = preset.padY;
+		const bandHi = Math.min(Math.floor(P * .34), Math.max(bandLo + 20, P - preset.padY - page.lines.length * cellH - 12));
+		const usableC = C - preset.padX * 2;
+		if (bandHi > bandLo + 8 && usableC > 16) {
+			let prevP = -1;
+			for (let x = 0; x < usableC; x++) {
+				const u = x / (usableC - 1) * (levels.length - 1);
+				const i0 = Math.floor(u);
+				const i1 = Math.min(levels.length - 1, i0 + 1);
+				const f = u - i0;
+				const lv = (levels[i0] * (1 - f) + levels[i1] * f) / 15;
+				const p = Math.round(bandLo + lv * (bandHi - bandLo));
+				const col = preset.padX + x;
+				const loP = prevP >= 0 ? Math.min(prevP, p) : p;
+				const hiP = prevP >= 0 ? Math.max(prevP, p) : p;
+				for (let py = loP; py <= hiP; py++) for (let thick = 0; thick < 2; thick++) {
+					const row = Math.min(P - 1, py + thick);
+					plane[row * C + col] = 1;
+					active += 1;
+				}
+				prevP = p;
+			}
+		}
+	}
+	return {
+		plane,
+		P,
+		C,
+		durationS: C / preset.colsPerSec,
+		fillRatio: active / Math.max(1, P * C)
+	};
+}
+function buildLinearFreqGrid(P, fMinHz, fMaxHz) {
+	const freqs = new Float64Array(P);
+	const step = P > 1 ? (fMaxHz - fMinHz) / (P - 1) : 0;
+	for (let i = 0; i < P; i++) freqs[i] = fMinHz + i * step;
+	return freqs;
+}
+function synthesizePlaneSlot(raster, freqsHz, sampleRate, slotGapMs = 12) {
+	const { plane, P, C, durationS } = raster;
+	const n = Math.max(1, Math.round(durationS * sampleRate));
+	const out = new Float64Array(n);
+	if (P <= 0 || C <= 0) return out;
+	const colScale = C / n;
+	const cMax = C - 1;
+	for (let p = 0; p < P; p++) {
+		const rowOff = p * C;
+		let active = false;
+		for (let c = 0; c < C; c++) if (plane[rowOff + c] > 1e-4) {
+			active = true;
+			break;
+		}
+		if (!active) continue;
+		const phase0 = Math.PI * p * (p - 1) / Math.max(1, P);
+		const w = 2 * Math.PI * freqsHz[p] / sampleRate;
+		const cw = Math.cos(w);
+		const sw = Math.sin(w);
+		let u = Math.cos(phase0);
+		let v = Math.sin(phase0);
+		for (let i = 0; i < n; i++) {
+			const cf = i * colScale;
+			const c0 = cf | 0;
+			const c1 = c0 < cMax ? c0 + 1 : cMax;
+			const frac = cf - c0;
+			const amp = plane[rowOff + c0] * (1 - frac) + plane[rowOff + c1] * frac;
+			out[i] += amp * v;
+			const nu = cw * u - sw * v;
+			const nv = sw * u + cw * v;
+			u = nu;
+			v = nv;
+			if ((i & 4095) === 4095) {
+				const inv = 1 / Math.hypot(u, v);
+				u *= inv;
+				v *= inv;
+			}
+		}
+	}
+	let ss = 0;
+	for (let i = 0; i < n; i++) ss += out[i] * out[i];
+	const rms = Math.sqrt(ss / n);
+	if (rms > 1e-9) {
+		const g = .22 / rms;
+		for (let i = 0; i < n; i++) out[i] *= g;
+	}
+	const fadeN = Math.floor(sampleRate * (slotGapMs / 1e3));
+	if (fadeN > 0 && fadeN * 2 < n) for (let i = 0; i < fadeN; i++) {
+		const ramp = .5 * (1 - Math.cos(Math.PI * i / fadeN));
+		out[i] *= ramp;
+		out[n - 1 - i] *= ramp;
+	}
+	return out;
+}
+function writeFourCC(u8, offset, fourCC) {
+	for (let i = 0; i < 4; i++) u8[offset + i] = fourCC.charCodeAt(i) & 127;
+}
+function makeRiffChunk(fourCC, payload) {
+	const pad = payload.length & 1;
+	const chunk = new Uint8Array(8 + payload.length + pad);
+	const dv = new DataView(chunk.buffer);
+	writeFourCC(chunk, 0, fourCC);
+	dv.setUint32(4, payload.length, true);
+	chunk.set(payload, 8);
+	return chunk;
+}
+function encodeCartridgeWav(params) {
+	const { slotAudio, pages, preset } = params;
+	const sr = preset.sampleRate;
+	const bitDepth = preset.bitDepth;
+	const bytesPerSample = bitDepth === 24 ? 3 : 2;
+	let totalSamples = 0;
+	let peak = 0;
+	for (const seg of slotAudio) {
+		totalSamples += seg.length;
+		for (let i = 0; i < seg.length; i++) {
+			const a = Math.abs(seg[i]);
+			if (a > peak) peak = a;
+		}
+	}
+	const scale = peak > 1e-9 ? .89 / peak : 1;
+	const dataStartOffset = 44;
+	const assets = [];
+	let sampleCursor = 0;
+	for (let i = 0; i < slotAudio.length; i++) {
+		const segLen = slotAudio[i].length;
+		const p = pages[i];
+		assets.push({
+			id: p.id,
+			kind: p.kind,
+			path: p.path,
+			page: p.page,
+			totalPages: p.totalPages,
+			crc16: p.crc16,
+			byteOffset: dataStartOffset + sampleCursor * bytesPerSample,
+			byteLength: segLen * bytesPerSample,
+			startSec: Number((sampleCursor / sr).toFixed(4)),
+			durationSec: Number((segLen / sr).toFixed(4))
+		});
+		sampleCursor += segLen;
+	}
+	const manifest = {
+		schema: "aqlx/1",
+		generator: "gitwave",
+		preset: preset.id,
+		repoName: params.repoName,
+		branch: params.branch,
+		headSha: params.headSha,
+		sampleRate: sr,
+		bitDepth,
+		channels: 1,
+		freqAxis: "linear",
+		fMinHz: preset.fMinHz,
+		fMaxHz: preset.fMaxHz,
+		partials: preset.partials,
+		colsPerSec: preset.colsPerSec,
+		totalDurationSec: Number((totalSamples / sr).toFixed(3)),
+		assets
+	};
+	const encoder = new TextEncoder();
+	const aqlxChunk = makeRiffChunk("AQLX", encoder.encode(JSON.stringify(manifest)));
+	const gwavChunk = params.gitwaveSnapshotJson ? makeRiffChunk("GWAV", encoder.encode(params.gitwaveSnapshotJson)) : /* @__PURE__ */ new Uint8Array(0);
+	const dataBytes = totalSamples * bytesPerSample;
+	const dataPad = dataBytes & 1;
+	const totalBytes = 44 + dataBytes + dataPad + aqlxChunk.length + gwavChunk.length;
+	const out = new Uint8Array(totalBytes);
+	const dv = new DataView(out.buffer);
+	writeFourCC(out, 0, "RIFF");
+	dv.setUint32(4, totalBytes - 8, true);
+	writeFourCC(out, 8, "WAVE");
+	writeFourCC(out, 12, "fmt ");
+	dv.setUint32(16, 16, true);
+	dv.setUint16(20, 1, true);
+	dv.setUint16(22, 1, true);
+	dv.setUint32(24, sr, true);
+	dv.setUint32(28, sr * bytesPerSample, true);
+	dv.setUint16(32, bytesPerSample, true);
+	dv.setUint16(34, bitDepth, true);
+	writeFourCC(out, 36, "data");
+	dv.setUint32(40, dataBytes, true);
+	let o = 44;
+	if (bitDepth === 24) for (const seg of slotAudio) for (let i = 0; i < seg.length; i++, o += 3) {
+		const s = Math.max(-8388608, Math.min(8388607, Math.round(seg[i] * scale * 8388607)));
+		out[o] = s & 255;
+		out[o + 1] = s >> 8 & 255;
+		out[o + 2] = s >> 16 & 255;
+	}
+	else for (const seg of slotAudio) for (let i = 0; i < seg.length; i++, o += 2) {
+		const s = Math.max(-32768, Math.min(32767, Math.round(seg[i] * scale * 32767)));
+		dv.setInt16(o, s, true);
+	}
+	let tail = 44 + dataBytes + dataPad;
+	out.set(aqlxChunk, tail);
+	tail += aqlxChunk.length;
+	if (gwavChunk.length) out.set(gwavChunk, tail);
+	return {
+		wavBytes: out,
+		manifest
+	};
+}
+/**
+* Parse embedded `AQLX` and `GWAV` RIFF chunks from a GitWave WAV cartridge.
+*/
+function parseCartridgeRiff(bytes) {
+	if (!bytes || bytes.length < 12) return {
+		validWav: false,
+		aqlx: null,
+		gitwaveJson: null
+	};
+	const readFourCC = (off) => String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+	if (readFourCC(0) !== "RIFF" || readFourCC(8) !== "WAVE") return {
+		validWav: false,
+		aqlx: null,
+		gitwaveJson: null
+	};
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const decoder = new TextDecoder();
+	let aqlx = null;
+	let gitwaveJson = null;
+	let pos = 12;
+	while (pos + 8 <= bytes.length) {
+		const id = readFourCC(pos);
+		const size = dv.getUint32(pos + 4, true);
+		const start = pos + 8;
+		const end = Math.min(bytes.length, start + size);
+		if (id === "AQLX") try {
+			aqlx = JSON.parse(decoder.decode(bytes.subarray(start, end)));
+		} catch {
+			aqlx = null;
+		}
+		else if (id === "GWAV") gitwaveJson = decoder.decode(bytes.subarray(start, end));
+		pos = start + size + (size & 1);
+	}
+	return {
+		validWav: true,
+		aqlx,
+		gitwaveJson
+	};
+}
+function estimateCartridgeSize(pages, preset) {
+	const colsPerFrame = frameColumnCount(preset);
+	let durationSec = 0;
+	for (const p of pages) durationSec += p.kind === "preamble" ? 1 : colsPerFrame / preset.colsPerSec;
+	const bytesPerSample = preset.bitDepth === 24 ? 3 : 2;
+	const bytes = Math.round(durationSec * preset.sampleRate) * bytesPerSample + 4096;
+	return {
+		durationSec: Number(durationSec.toFixed(1)),
+		bytes,
+		mb: Number((bytes / 1048576).toFixed(2))
+	};
+}
 // src/core/split.ts
 var COLOR_ORDER = [
 	1,
@@ -10917,7 +12305,17 @@ function reloadDemo() {
 async function openFile(file) {
 	if (!file) return;
 	try {
-		const text = await file.text();
+		let text = "";
+		let fromWav = false;
+		if (file.name.toLowerCase().endsWith(".wav")) {
+			const riff = parseCartridgeRiff(new Uint8Array(await file.arrayBuffer()));
+			if (!riff.validWav || !riff.gitwaveJson) {
+				announce("WAV has no embedded GWAV recall chunk");
+				return;
+			}
+			text = riff.gitwaveJson;
+			fromWav = true;
+		} else text = await file.text();
 		const parsed = parseDoc(JSON.parse(text));
 		if (!parsed.ok) {
 			announce(`not a valid .gitwave — ${parsed.errors[0]}`);
@@ -10928,7 +12326,7 @@ async function openFile(file) {
 		installDocument(parsed.doc, view);
 		ctx.seenSnapshotMs = NaN;
 		requestRender();
-		announce(`loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`);
+		announce(fromWav ? `recalled ${parsed.doc.repo.name} from WAV cartridge` : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`);
 	} catch {
 		announce("could not read that file");
 	}
@@ -11707,6 +13105,36 @@ function getTauri() {
 }
 function isDesktopRuntime() {
 	return getTauri() !== null;
+}
+async function readDesktopRepoBundle(opts = {}) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const repoPath = opts.repoPath || ctx.liveSync?.repoPath || "";
+	if (!repoPath) return null;
+	return tauri.core.invoke("read_repo_bundle_files", {
+		repoPath,
+		pathFilter: opts.pathFilter || null,
+		maxFiles: opts.maxFiles ?? 32,
+		maxTotalBytes: opts.maxTotalBytes ?? 163840
+	});
+}
+function bytesToBase64(bytes) {
+	const chunkSize = 32768;
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += chunkSize) {
+		const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+		binary += String.fromCharCode(...sub);
+	}
+	return btoa(binary);
+}
+async function saveDesktopWavFile(defaultName, wavBytes) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const dataBase64 = bytesToBase64(wavBytes);
+	return tauri.core.invoke("save_wav_file", {
+		defaultName,
+		dataBase64
+	});
 }
 function initDesktopBridge() {
 	const tauri = getTauri();
@@ -14685,6 +16113,522 @@ function triggerSync(mode, message) {
 	});
 	requestRender();
 }
+// src/ui/cartridge.js
+/**
+* cartridge.js — Bounce Repository / File to Playable AllWave WAV Cartridge.
+*
+* Lets the user toggle between Archive Microfiche (dense 1x storage) and
+* Harmor Crisp (large 2x eye-readable spectrogram), preview the exact
+* partial-aligned bitmap frames before rendering, and export a standard
+* 48 kHz / 24-bit `.wav` with Slot-0 AllWave L2 preamble, `AQLX` byte-offset
+* index, and optional `GWAV` snapshot recall chunk.
+*
+* Strictly zero-network, zero-innerHTML, zero ad-hoc hex colours.
+*/
+var modalOpen = false;
+var presetId = "archive";
+var scope = "repo";
+var includePreamble = true;
+var embedRecall = true;
+var previewIndex = 1;
+var loadingFiles = false;
+var bouncing = false;
+var cancelBounce = false;
+var bounceProgress = 0;
+var bounceStatus = "";
+var cachedFiles = [];
+var cachedMeta = null;
+var cachedScopeKey = "";
+function activePreviewFile() {
+	if (ctx.diffTarget === "file" && ctx.diffFile && !ctx.diffFile.endsWith("/") && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.binary && typeof ctx.filePreview.content === "string") return {
+		path: ctx.diffFile,
+		content: ctx.filePreview.content
+	};
+	return null;
+}
+function buildHistoryFilesFromDoc() {
+	const doc = ctx.doc;
+	if (!doc) return [];
+	const files = [];
+	const refLines = [
+		`# ${doc.repo.name} (${doc.repo.id})`,
+		`snapshotAt: ${doc.repo.snapshotAt}`,
+		`refs: ${doc.refs.length}  commits: ${doc.commits.length}`,
+		"",
+		"REFS:",
+		...doc.refs.map((r) => {
+			const pr = r.pr ? ` [PR #${r.pr.number} ${r.pr.state}]` : "";
+			return `  ${r.kind.padEnd(6, " ")} ${r.name} -> ${r.tip.slice(0, 7)}${pr}`;
+		})
+	];
+	files.push({
+		path: "MANIFEST.txt",
+		content: refLines.join("\n")
+	});
+	const logLines = [...doc.commits].reverse().slice(0, 48).map((c) => {
+		const sha7 = c.sha.slice(0, 7);
+		const day = (c.time || "").slice(0, 10);
+		const stat = `+${c.adds}/-${c.dels}`;
+		return `${sha7} ${day} ${c.author.name} (${stat}) ${c.subject}`;
+	});
+	files.push({
+		path: "COMMITS.log",
+		content: logLines.join("\n")
+	});
+	const fc = ctx.focusCommit;
+	if (fc && Array.isArray(fc.changes) && fc.changes.length) {
+		const diffLines = [
+			`commit ${fc.sha}`,
+			`author: ${fc.author.name}`,
+			`subject: ${fc.subject}`,
+			""
+		];
+		for (const ch of fc.changes.slice(0, 8)) {
+			diffLines.push(`--- ${ch.path} (${ch.status} +${ch.adds}/-${ch.dels})`);
+			if (ch.patch) diffLines.push(ch.patch);
+			diffLines.push("");
+		}
+		files.push({
+			path: `DIFF_${fc.sha.slice(0, 7)}.patch`,
+			content: diffLines.join("\n")
+		});
+	}
+	return files;
+}
+function currentWaveLevels() {
+	if (!ctx.slots || !ctx.slots.length) return [];
+	return ctx.slots.map((s) => s.level);
+}
+async function ensureScopeFiles() {
+	const activeFile = activePreviewFile();
+	const repoPath = ctx.liveSync?.repoPath ?? "";
+	const desktop = isDesktopRuntime() && Boolean(repoPath);
+	if (!desktop && scope === "repo") scope = "history";
+	if (!activeFile && scope === "file") scope = desktop ? "repo" : "history";
+	const key = `${scope}|${repoPath}|${activeFile?.path ?? ""}|${ctx.doc?.repo.id ?? ""}`;
+	if (key === cachedScopeKey && cachedFiles.length) return;
+	if (scope === "file" && activeFile) {
+		cachedScopeKey = key;
+		cachedFiles = [activeFile];
+		cachedMeta = {
+			repoName: ctx.liveSync?.repoName ?? ctx.doc?.repo.name ?? "repo",
+			branch: ctx.liveSync?.headRef ?? "main",
+			headSha: ctx.focusCommit?.sha ?? ctx.doc?.commits.at(-1)?.sha ?? "",
+			snapshotAt: ctx.doc?.repo.snapshotAt ?? "",
+			skippedCount: 0,
+			truncated: false
+		};
+		previewIndex = includePreamble ? 2 : 1;
+		return;
+	}
+	if (scope === "repo" && desktop) {
+		loadingFiles = true;
+		renderCartridgeModal();
+		try {
+			const bundle = await readDesktopRepoBundle({
+				repoPath,
+				maxFiles: 32,
+				maxTotalBytes: 143360
+			});
+			if (bundle && Array.isArray(bundle.files) && bundle.files.length) {
+				cachedScopeKey = key;
+				cachedFiles = bundle.files.map((f) => ({
+					path: f.path,
+					content: f.content
+				}));
+				cachedMeta = {
+					repoName: bundle.repoName,
+					branch: bundle.headRef,
+					headSha: bundle.headSha,
+					snapshotAt: ctx.doc?.repo.snapshotAt ?? "",
+					skippedCount: bundle.skippedCount,
+					truncated: bundle.truncated
+				};
+				previewIndex = includePreamble ? 2 : 1;
+			} else {
+				scope = "history";
+				cachedScopeKey = "";
+				await ensureScopeFiles();
+				return;
+			}
+		} catch {
+			scope = "history";
+			cachedScopeKey = "";
+			await ensureScopeFiles();
+			return;
+		} finally {
+			loadingFiles = false;
+		}
+		renderCartridgeModal();
+		return;
+	}
+	cachedScopeKey = key;
+	cachedFiles = buildHistoryFilesFromDoc();
+	cachedMeta = {
+		repoName: ctx.doc?.repo.name ?? "GitWave",
+		branch: ctx.liveSync?.headRef ?? ctx.focusRef?.name ?? "main",
+		headSha: ctx.focusCommit?.sha ?? ctx.doc?.commits.at(-1)?.sha ?? "",
+		snapshotAt: ctx.doc?.repo.snapshotAt ?? "",
+		skippedCount: 0,
+		truncated: false
+	};
+	previewIndex = includePreamble ? 2 : 1;
+}
+function buildActivePages() {
+	const preset = getCartridgePreset(presetId);
+	const meta = cachedMeta ?? {
+		repoName: ctx.doc?.repo.name ?? "GitWave",
+		branch: ctx.liveSync?.headRef ?? "main",
+		headSha: "",
+		snapshotAt: ctx.doc?.repo.snapshotAt ?? ""
+	};
+	return buildCartridgePages({
+		repoName: meta.repoName,
+		branch: meta.branch,
+		headSha: meta.headSha,
+		snapshotAt: meta.snapshotAt,
+		files: cachedFiles,
+		preset,
+		waveLevels: currentWaveLevels(),
+		includePreamble
+	});
+}
+function drawPreviewCanvas(canvas, page, preset, totalPages) {
+	const g = canvas.getContext("2d");
+	if (!g) return;
+	const pal = ctx.palette;
+	const bg = pal?.bg || "black";
+	const fg = pal?.ok || "lime";
+	const { plane, P, C } = rasterizePageToPlane(page, preset, encodeAllWaveL2Header({
+		rows: preset.partials,
+		cols: frameColumnCount(preset),
+		slotDurS: frameColumnCount(preset) / preset.colsPerSec,
+		numSlots: totalPages
+	}));
+	const w = canvas.width;
+	const h = canvas.height;
+	g.fillStyle = bg;
+	g.fillRect(0, 0, w, h);
+	g.fillStyle = fg;
+	const sx = w / C;
+	const sy = h / P;
+	const pw = Math.max(1, Math.ceil(sx));
+	const ph = Math.max(1, Math.ceil(sy));
+	for (let p = 0; p < P; p++) {
+		const rowOff = p * C;
+		const py = Math.floor((P - 1 - p) * sy);
+		for (let c = 0; c < C; c++) if (plane[rowOff + c] > .25) g.fillRect(Math.floor(c * sx), py, pw, ph);
+	}
+}
+function downloadWavBlob(filename, wavBytes) {
+	const blob = new Blob([wavBytes], { type: "audio/wav" });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = filename;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+async function runBounce() {
+	if (bouncing || !cachedFiles.length) return;
+	const preset = getCartridgePreset(presetId);
+	const pages = buildActivePages();
+	const meta = cachedMeta ?? {
+		repoName: ctx.doc?.repo.name ?? "GitWave",
+		branch: ctx.liveSync?.headRef ?? "main",
+		headSha: ""
+	};
+	bouncing = true;
+	cancelBounce = false;
+	bounceProgress = 0;
+	bounceStatus = `Synthesizing 0 / ${pages.length} frames…`;
+	setAgent({
+		activity: "syncing",
+		task: `Bouncing ${meta.repoName} WAV (${preset.id})`
+	});
+	renderCartridgeModal();
+	try {
+		const freqs = buildLinearFreqGrid(preset.partials, preset.fMinHz, preset.fMaxHz);
+		const l2 = encodeAllWaveL2Header({
+			rows: preset.partials,
+			cols: frameColumnCount(preset),
+			slotDurS: frameColumnCount(preset) / preset.colsPerSec,
+			numSlots: pages.length
+		});
+		const slotAudio = [];
+		for (let i = 0; i < pages.length; i++) {
+			if (cancelBounce) {
+				bounceStatus = "Bounce cancelled";
+				setAgent({
+					activity: "idle",
+					task: "WAV bounce cancelled"
+				});
+				return;
+			}
+			bounceStatus = `Synthesizing ${i + 1} / ${pages.length} (${pages[i].path})…`;
+			bounceProgress = i / pages.length;
+			renderCartridgeModal();
+			await new Promise((r) => setTimeout(r, 0));
+			const samples = synthesizePlaneSlot(rasterizePageToPlane(pages[i], preset, l2), freqs, preset.sampleRate, preset.slotGapMs);
+			slotAudio.push(samples);
+		}
+		if (cancelBounce) {
+			bounceStatus = "Bounce cancelled";
+			setAgent({
+				activity: "idle",
+				task: "WAV bounce cancelled"
+			});
+			return;
+		}
+		bounceStatus = "Encoding 24-bit RIFF + AQLX cartridge…";
+		bounceProgress = .96;
+		renderCartridgeModal();
+		await new Promise((r) => setTimeout(r, 0));
+		const snapshotJson = embedRecall && ctx.doc ? JSON.stringify(ctx.doc) : null;
+		const { wavBytes, manifest } = encodeCartridgeWav({
+			slotAudio,
+			pages,
+			preset,
+			repoName: meta.repoName,
+			branch: meta.branch,
+			headSha: meta.headSha,
+			gitwaveSnapshotJson: snapshotJson
+		});
+		const defaultName = `${(meta.repoName || "gitwave").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "gitwave"}-${preset.id}.wav`;
+		let savedLabel = defaultName;
+		if (isDesktopRuntime()) {
+			const savedPath = await saveDesktopWavFile(defaultName, wavBytes);
+			if (!savedPath) {
+				bounceStatus = "Save cancelled";
+				setAgent({
+					activity: "idle",
+					task: "WAV save cancelled"
+				});
+				return;
+			}
+			savedLabel = savedPath;
+		} else downloadWavBlob(defaultName, wavBytes);
+		const mb = (wavBytes.length / 1048576).toFixed(2);
+		bounceProgress = 1;
+		bounceStatus = `Saved ${defaultName} (${mb} MB · ${manifest.totalDurationSec}s · ${pages.length} frames)`;
+		startGesture("commit", { detail: `${defaultName} (${pages.length} frames)` });
+		setAgent({
+			activity: "idle",
+			task: `Bounced ${defaultName} (${mb} MB)`
+		});
+		announce(`bounced WAV cartridge: ${savedLabel}`);
+	} catch (err) {
+		bounceStatus = `Bounce failed: ${err instanceof Error ? err.message : String(err)}`;
+		setAgent({
+			activity: "idle",
+			task: "WAV bounce error"
+		});
+	} finally {
+		bouncing = false;
+		renderCartridgeModal();
+	}
+}
+function openCartridgeModal() {
+	modalOpen = true;
+	bounceStatus = "";
+	bounceProgress = 0;
+	if (activePreviewFile()) scope = "file";
+	else if (isDesktopRuntime() && ctx.liveSync?.repoPath) scope = "repo";
+	else scope = "history";
+	cachedScopeKey = "";
+	ensureScopeFiles().then(() => renderCartridgeModal());
+	renderCartridgeModal();
+}
+function closeCartridgeModal() {
+	if (!modalOpen) return;
+	if (bouncing) cancelBounce = true;
+	modalOpen = false;
+	const elModal = document.getElementById("wavModal");
+	if (elModal) elModal.hidden = true;
+}
+function initCartridgeModal() {
+	const btn = document.getElementById("wavBtn");
+	if (btn) btn.addEventListener("click", () => {
+		if (modalOpen) closeCartridgeModal();
+		else openCartridgeModal();
+	});
+	document.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && modalOpen) {
+			event.stopPropagation();
+			closeCartridgeModal();
+		}
+	});
+}
+function renderCartridgeModal() {
+	const host = document.getElementById("wavModal");
+	if (!host) return;
+	host.hidden = !modalOpen;
+	if (!modalOpen) return;
+	clear(host);
+	const head = el("div", "wav-head");
+	const titleBox = el("div", "wav-title-box");
+	titleBox.appendChild(el("span", "wav-tag", "ALLWAVE CARTRIDGE"));
+	titleBox.appendChild(el("h2", "wav-title", "Bounce to Spectral WAV"));
+	head.appendChild(titleBox);
+	const closeBtn = document.createElement("button");
+	closeBtn.type = "button";
+	closeBtn.className = "op op-xs";
+	closeBtn.textContent = "×";
+	closeBtn.setAttribute("aria-label", "Close WAV cartridge exporter");
+	closeBtn.addEventListener("click", closeCartridgeModal);
+	head.appendChild(closeBtn);
+	host.appendChild(head);
+	const presetRow = el("div", "wav-section");
+	presetRow.appendChild(el("div", "wav-label", "SPECTROGRAM FORMAT"));
+	const toggleGroup = el("div", "wav-toggle-group");
+	for (const id of ["archive", "harmor"]) {
+		const p = CARTRIDGE_PRESETS[id];
+		const b = document.createElement("button");
+		b.type = "button";
+		b.className = presetId === id ? "wav-choice is-active" : "wav-choice";
+		b.disabled = bouncing;
+		b.appendChild(el("span", "wav-choice-title", p.label));
+		b.appendChild(el("span", "wav-choice-sub", p.tagline));
+		b.addEventListener("click", () => {
+			presetId = id;
+			renderCartridgeModal();
+		});
+		toggleGroup.appendChild(b);
+	}
+	presetRow.appendChild(toggleGroup);
+	host.appendChild(presetRow);
+	const activeFile = activePreviewFile();
+	const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
+	const scopeRow = el("div", "wav-section");
+	scopeRow.appendChild(el("div", "wav-label", "SOURCE PAYLOAD"));
+	const scopeBtns = el("div", "wav-scope-row");
+	const scopeChoices = [
+		...activeFile ? [{
+			id: "file",
+			label: `Active file (${activeFile.path})`
+		}] : [],
+		...desktop ? [{
+			id: "repo",
+			label: "Repository source files"
+		}] : [],
+		{
+			id: "history",
+			label: "History & commit log (.gitwave)"
+		}
+	];
+	for (const sc of scopeChoices) {
+		const sb = document.createElement("button");
+		sb.type = "button";
+		sb.className = scope === sc.id ? "op op-xs is-active" : "op op-xs";
+		sb.disabled = bouncing;
+		sb.textContent = sc.label;
+		sb.addEventListener("click", () => {
+			scope = sc.id;
+			cachedScopeKey = "";
+			ensureScopeFiles().then(() => renderCartridgeModal());
+		});
+		scopeBtns.appendChild(sb);
+	}
+	scopeRow.appendChild(scopeBtns);
+	host.appendChild(scopeRow);
+	const preset = getCartridgePreset(presetId);
+	const pages = loadingFiles ? [] : buildActivePages();
+	const safeIdx = Math.max(0, Math.min(pages.length - 1, previewIndex));
+	previewIndex = safeIdx;
+	const previewSec = el("div", "wav-preview-wrap");
+	if (loadingFiles) previewSec.appendChild(el("div", "wav-loading", "Reading tracked source files…"));
+	else if (pages.length) {
+		const est = estimateCartridgeSize(pages, preset);
+		const metaBar = el("div", "wav-meta-bar");
+		metaBar.appendChild(el("span", "wav-meta-stat", `${cachedFiles.length} ${cachedFiles.length === 1 ? "file" : "files"} · ${pages.length} frames · ${est.durationSec}s · ~${est.mb} MB`));
+		const nav = el("div", "wav-preview-nav");
+		const prevBtn = document.createElement("button");
+		prevBtn.type = "button";
+		prevBtn.className = "op op-xs";
+		prevBtn.textContent = "‹";
+		prevBtn.disabled = safeIdx <= 0;
+		prevBtn.addEventListener("click", () => {
+			previewIndex = Math.max(0, safeIdx - 1);
+			renderCartridgeModal();
+		});
+		const nextBtn = document.createElement("button");
+		nextBtn.type = "button";
+		nextBtn.className = "op op-xs";
+		nextBtn.textContent = "›";
+		nextBtn.disabled = safeIdx >= pages.length - 1;
+		nextBtn.addEventListener("click", () => {
+			previewIndex = Math.min(pages.length - 1, safeIdx + 1);
+			renderCartridgeModal();
+		});
+		nav.appendChild(prevBtn);
+		nav.appendChild(el("span", "wav-preview-pos", `${safeIdx + 1}/${pages.length} · ${pages[safeIdx].path}`));
+		nav.appendChild(nextBtn);
+		metaBar.appendChild(nav);
+		previewSec.appendChild(metaBar);
+		const canvas = document.createElement("canvas");
+		canvas.className = "wav-preview-canvas";
+		canvas.width = 520;
+		canvas.height = 200;
+		drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
+		previewSec.appendChild(canvas);
+	}
+	host.appendChild(previewSec);
+	const optsRow = el("div", "wav-opts");
+	const mkCheck = (checked, labelText, onChange) => {
+		const lbl = document.createElement("label");
+		lbl.className = "wav-check";
+		const cb = document.createElement("input");
+		cb.type = "checkbox";
+		cb.checked = checked;
+		cb.disabled = bouncing;
+		cb.addEventListener("change", () => onChange(cb.checked));
+		lbl.appendChild(cb);
+		lbl.appendChild(el("span", "", labelText));
+		return lbl;
+	};
+	optsRow.appendChild(mkCheck(includePreamble, "AllWave Slot-0 L2 preamble", (v) => {
+		includePreamble = v;
+		renderCartridgeModal();
+	}));
+	optsRow.appendChild(mkCheck(embedRecall, "Embed .gitwave recall chunk (GWAV)", (v) => {
+		embedRecall = v;
+	}));
+	host.appendChild(optsRow);
+	if (bouncing || bounceStatus) {
+		const progWrap = el("div", "wav-progress");
+		if (bouncing) {
+			const track = el("div", "wav-prog-track");
+			const fill = el("div", "wav-prog-fill");
+			fill.style.width = `${Math.round(bounceProgress * 100)}%`;
+			track.appendChild(fill);
+			progWrap.appendChild(track);
+		}
+		progWrap.appendChild(el("div", "wav-prog-text", bounceStatus));
+		host.appendChild(progWrap);
+	}
+	const foot = el("div", "wav-foot");
+	if (bouncing) {
+		const cancelBtn = document.createElement("button");
+		cancelBtn.type = "button";
+		cancelBtn.className = "op";
+		cancelBtn.textContent = "Cancel";
+		cancelBtn.addEventListener("click", () => {
+			cancelBounce = true;
+		});
+		foot.appendChild(cancelBtn);
+	} else {
+		const bounceBtn = document.createElement("button");
+		bounceBtn.type = "button";
+		bounceBtn.className = "wav-bounce-btn";
+		bounceBtn.disabled = loadingFiles || !cachedFiles.length;
+		bounceBtn.textContent = `Bounce ${preset.label} (.wav)`;
+		bounceBtn.addEventListener("click", () => void runBounce());
+		foot.appendChild(bounceBtn);
+	}
+	host.appendChild(foot);
+}
 // src/ui/keyboard.js
 /**
 * keyboard.js — global travel keys. Local widgets keep their native keys.
@@ -15254,6 +17198,7 @@ try {
 	initHelp();
 	initControls();
 	initSyncPopover();
+	initCartridgeModal();
 	initAgentPod();
 	initKeyboard();
 	installBridge();
@@ -19872,6 +21817,268 @@ select:focus {
     max-width: none;
   }
 }
+
+/* ---- AllWave Spectral WAV Cartridge Exporter Modal ----------------------- */
+
+.wav-modal {
+  position: fixed;
+  right: 18px;
+  bottom: 132px;
+  width: 556px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+  background: var(--panel-hi);
+  border: 1px solid var(--line-hi);
+  border-radius: 11px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78);
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  z-index: 75;
+}
+
+.wav-modal[hidden] {
+  display: none;
+}
+
+.wav-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.wav-title-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wav-tag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ok);
+}
+
+.wav-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wav-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wav-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.wav-toggle-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.wav-choice {
+  appearance: none;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.wav-choice:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.wav-choice.is-active {
+  border-color: color-mix(in srgb, var(--ok) 65%, var(--line));
+  background: color-mix(in srgb, var(--ok) 14%, var(--panel));
+}
+
+.wav-choice-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wav-choice.is-active .wav-choice-title {
+  color: var(--ok);
+}
+
+.wav-choice-sub {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  line-height: 1.3;
+}
+
+.wav-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wav-scope-row .op.is-active {
+  border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
+  background: color-mix(in srgb, var(--ok) 15%, var(--panel));
+  color: var(--ok);
+}
+
+.wav-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+
+.wav-loading {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  padding: 28px 12px;
+  text-align: center;
+}
+
+.wav-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wav-meta-stat {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+}
+
+.wav-preview-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.wav-preview-pos {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wav-preview-canvas {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 520 / 200;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  image-rendering: pixelated;
+  display: block;
+}
+
+.wav-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.wav-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.wav-check input {
+  accent-color: var(--ok);
+}
+
+.wav-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wav-prog-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  overflow: hidden;
+}
+
+.wav-prog-fill {
+  height: 100%;
+  background: var(--ok);
+  transition: width 120ms ease;
+}
+
+.wav-prog-text {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+  word-break: break-word;
+}
+
+.wav-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wav-bounce-btn {
+  appearance: none;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--ok) 60%, var(--line));
+  background: color-mix(in srgb, var(--ok) 20%, var(--panel));
+  color: var(--ok-hi, var(--ok));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, opacity 110ms ease;
+}
+
+.wav-bounce-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ok) 30%, var(--panel));
+}
+
+.wav-bounce-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 /*$vite$:1*/</style>
 </head>
 <body>
@@ -20127,9 +22334,10 @@ select:focus {
                     title="Show pull-request markers and tension">PRs</button>
             <span class="group-sep" aria-hidden="true"></span>
             <button class="op op-xs" id="demoBtn" type="button" title="Reload the bundled demo history">demo</button>
-            <button class="op op-xs" id="openBtn" type="button" title="Open a .gitwave snapshot">open</button>
-            <input id="openFile" type="file" accept=".gitwave,.json,application/json" hidden />
+            <button class="op op-xs" id="openBtn" type="button" title="Open a .gitwave snapshot or WAV cartridge">open</button>
+            <input id="openFile" type="file" accept=".gitwave,.json,.wav,application/json,audio/wav" hidden />
             <button class="op op-xs" id="saveBtn" type="button" title="Save the loaded document as .gitwave">save</button>
+            <button class="op op-xs" id="wavBtn" type="button" title="Bounce repository or file to a playable AllWave WAV cartridge">wav</button>
             <button class="op op-xs" id="linkBtn" type="button" title="Copy a link to this exact view">link</button>
           </div>
         </div>
@@ -20141,6 +22349,7 @@ select:focus {
 
 <aside class="tour-card" id="tourCard" hidden aria-label="Welcome walkthrough"></aside>
 <aside class="agent-pod" id="agentPod" hidden aria-label="Floating agent oscillator"></aside>
+<aside class="wav-modal" id="wavModal" hidden role="dialog" aria-label="Bounce to AllWave WAV Cartridge"></aside>
 
 <aside class="help-panel" id="helpPanel" hidden aria-label="Help">
   <button class="op op-xs help-close" id="helpClose" type="button" aria-label="Close help">×</button>

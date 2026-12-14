@@ -1696,3 +1696,198 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
         return Ok(());
     }
 }
+
+fn should_skip_bundle_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_lowercase();
+    let skip_names = [
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "cargo.lock",
+        "gitwave.html",
+        "bitwave-v2.html",
+    ];
+    if let Some(fname) = lower.rsplit('/').next() {
+        if skip_names.contains(&fname) {
+            return true;
+        }
+        if fname.ends_with(".min.js") || fname.ends_with(".min.css") || fname.ends_with(".map") {
+            return true;
+        }
+    }
+    if lower.starts_with("dist/")
+        || lower.starts_with("node_modules/")
+        || lower.starts_with("target/")
+        || lower.starts_with("docs/screenshots/")
+        || lower.contains("/target/")
+        || lower.contains("/node_modules/")
+    {
+        return true;
+    }
+    let binary_exts = [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".bmp", ".svgz",
+        ".wav", ".mp3", ".flac", ".ogg", ".m4a", ".mp4", ".mov", ".webm",
+        ".pdf", ".zip", ".tar", ".gz", ".7z", ".exe", ".dll", ".so", ".dylib",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot", ".bin", ".wasm",
+    ];
+    binary_exts.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub fn read_repo_bundle_files(
+    repo_path: &Path,
+    path_filter: Option<&str>,
+    max_files: usize,
+    max_total_bytes: usize,
+) -> Result<Value, String> {
+    if !repo_path.join(".git").exists() {
+        return Err("not a git repository".to_string());
+    }
+    let root = fs::canonicalize(repo_path).map_err(|e| format!("invalid repo root: {e}"))?;
+    let head_ref = try_git(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    let head_sha = try_git(repo_path, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    let repo_name = repo_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo")
+        .to_string();
+
+    let ls_out = run_git(repo_path, &["ls-files"])?;
+    let mut tracked: Vec<String> = ls_out
+        .lines()
+        .map(|l| l.trim().replace('\\', "/"))
+        .filter(|l| !l.is_empty())
+        .collect();
+    tracked.sort();
+
+    let filter_norm = path_filter
+        .map(|s| s.trim().replace('\\', "/").trim_start_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut files: Vec<Value> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut skipped_count: usize = 0;
+    let mut truncated_bundle = false;
+
+    for rel in &tracked {
+        if let Some(ref f) = filter_norm {
+            if f.ends_with('/') {
+                if !rel.starts_with(f.as_str()) {
+                    continue;
+                }
+            } else if rel != f && !rel.starts_with(&format!("{f}/")) {
+                continue;
+            }
+        } else if should_skip_bundle_path(rel) {
+            skipped_count += 1;
+            continue;
+        }
+
+        if files.len() >= max_files || total_bytes >= max_total_bytes {
+            truncated_bundle = true;
+            break;
+        }
+
+        let candidate = root.join(rel);
+        let Ok(full) = fs::canonicalize(&candidate) else {
+            skipped_count += 1;
+            continue;
+        };
+        if !full.starts_with(&root) {
+            skipped_count += 1;
+            continue;
+        }
+        let Ok(buf) = fs::read(&full) else {
+            skipped_count += 1;
+            continue;
+        };
+        if buf.is_empty() || buf.iter().take(4096).any(|&b| b == 0) {
+            skipped_count += 1;
+            continue;
+        }
+        // Skip oversized generated text files (> 48 KB per file) unless explicitly targeted
+        if filter_norm.is_none() && buf.len() > 48 * 1024 {
+            skipped_count += 1;
+            continue;
+        }
+        let cap = (max_total_bytes - total_bytes).min(48 * 1024);
+        let slice = if buf.len() > cap { &buf[..cap] } else { &buf[..] };
+        let content = String::from_utf8_lossy(slice).replace("\r\n", "\n");
+        total_bytes += slice.len();
+        files.push(json!({
+            "path": rel,
+            "content": content,
+            "sizeBytes": slice.len()
+        }));
+    }
+
+    Ok(json!({
+        "repoName": repo_name,
+        "headRef": if head_ref.is_empty() { "main" } else { &head_ref },
+        "headSha": head_sha,
+        "totalTracked": tracked.len(),
+        "skippedCount": skipped_count,
+        "truncated": truncated_bundle,
+        "totalBytes": total_bytes,
+        "files": files
+    }))
+}
+
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let mut quad = [0u8; 4];
+    let mut qlen = 0usize;
+    let mut pad = 0usize;
+
+    for &b in bytes {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            quad[qlen] = 0;
+            qlen += 1;
+            pad += 1;
+        } else if let Some(v) = val(b) {
+            if pad > 0 {
+                return Err("invalid base64 padding".to_string());
+            }
+            quad[qlen] = v;
+            qlen += 1;
+        } else {
+            return Err("invalid base64 character".to_string());
+        }
+        if qlen == 4 {
+            let n = ((quad[0] as u32) << 18)
+                | ((quad[1] as u32) << 12)
+                | ((quad[2] as u32) << 6)
+                | (quad[3] as u32);
+            out.push(((n >> 16) & 0xff) as u8);
+            if pad < 2 {
+                out.push(((n >> 8) & 0xff) as u8);
+            }
+            if pad < 1 {
+                out.push((n & 0xff) as u8);
+            }
+            qlen = 0;
+            pad = 0;
+        }
+    }
+    if qlen != 0 {
+        return Err("truncated base64 input".to_string());
+    }
+    Ok(out)
+}

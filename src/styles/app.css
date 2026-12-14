@@ -4553,3 +4553,265 @@ select:focus {
     max-width: none;
   }
 }
+
+/* ---- AllWave Spectral WAV Cartridge Exporter Modal ----------------------- */
+
+.wav-modal {
+  position: fixed;
+  right: 18px;
+  bottom: 132px;
+  width: 556px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+  background: var(--panel-hi);
+  border: 1px solid var(--line-hi);
+  border-radius: 11px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78);
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  z-index: 75;
+}
+
+.wav-modal[hidden] {
+  display: none;
+}
+
+.wav-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.wav-title-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wav-tag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ok);
+}
+
+.wav-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wav-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wav-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.wav-toggle-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.wav-choice {
+  appearance: none;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.wav-choice:hover:not(:disabled) {
+  background: var(--panel-hover);
+}
+
+.wav-choice.is-active {
+  border-color: color-mix(in srgb, var(--ok) 65%, var(--line));
+  background: color-mix(in srgb, var(--ok) 14%, var(--panel));
+}
+
+.wav-choice-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wav-choice.is-active .wav-choice-title {
+  color: var(--ok);
+}
+
+.wav-choice-sub {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  line-height: 1.3;
+}
+
+.wav-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wav-scope-row .op.is-active {
+  border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
+  background: color-mix(in srgb, var(--ok) 15%, var(--panel));
+  color: var(--ok);
+}
+
+.wav-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+
+.wav-loading {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  padding: 28px 12px;
+  text-align: center;
+}
+
+.wav-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wav-meta-stat {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+}
+
+.wav-preview-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.wav-preview-pos {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dim);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wav-preview-canvas {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 520 / 200;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  image-rendering: pixelated;
+  display: block;
+}
+
+.wav-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.wav-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.wav-check input {
+  accent-color: var(--ok);
+}
+
+.wav-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wav-prog-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  overflow: hidden;
+}
+
+.wav-prog-fill {
+  height: 100%;
+  background: var(--ok);
+  transition: width 120ms ease;
+}
+
+.wav-prog-text {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+  word-break: break-word;
+}
+
+.wav-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wav-bounce-btn {
+  appearance: none;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--ok) 60%, var(--line));
+  background: color-mix(in srgb, var(--ok) 20%, var(--panel));
+  color: var(--ok-hi, var(--ok));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, opacity 110ms ease;
+}
+
+.wav-bounce-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ok) 30%, var(--panel));
+}
+
+.wav-bounce-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

@@ -13,6 +13,7 @@ import {
   requestRender,
   setView,
 } from "../app.ts";import { buildModel, parseDoc } from "../core/model.ts";
+import { parseCartridgeRiff } from "../core/cartridge.ts";
 import { clamp, dateFull } from "../core/samples.ts";
 import {
   activeStopIndex,
@@ -330,7 +331,20 @@ function reloadDemo() {
 async function openFile(file) {
   if (!file) return;
   try {
-    const text = await file.text();
+    let text = "";
+    let fromWav = false;
+    if (file.name.toLowerCase().endsWith(".wav")) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const riff = parseCartridgeRiff(buf);
+      if (!riff.validWav || !riff.gitwaveJson) {
+        announce("WAV has no embedded GWAV recall chunk");
+        return;
+      }
+      text = riff.gitwaveJson;
+      fromWav = true;
+    } else {
+      text = await file.text();
+    }
     const parsed = parseDoc(JSON.parse(text));
     if (!parsed.ok) {
       announce(`not a valid .gitwave — ${parsed.errors[0]}`);
@@ -341,7 +355,11 @@ async function openFile(file) {
     installDocument(parsed.doc, view);
     ctx.seenSnapshotMs = Number.NaN;
     requestRender();
-    announce(`loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`);
+    announce(
+      fromWav
+        ? `recalled ${parsed.doc.repo.name} from WAV cartridge`
+        : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`
+    );
   } catch {
     announce("could not read that file");
   }

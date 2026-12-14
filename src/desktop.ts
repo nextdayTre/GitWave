@@ -40,6 +40,58 @@ export function isDesktopRuntime(): boolean {
   return getTauri() !== null;
 }
 
+export interface DesktopBundleResponse {
+  repoName: string;
+  headRef: string;
+  headSha: string;
+  totalTracked: number;
+  skippedCount: number;
+  truncated: boolean;
+  totalBytes: number;
+  files: Array<{ path: string; content: string; sizeBytes: number }>;
+}
+
+export async function readDesktopRepoBundle(opts: {
+  repoPath?: string;
+  pathFilter?: string | null;
+  maxFiles?: number;
+  maxTotalBytes?: number;
+} = {}): Promise<DesktopBundleResponse | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  const repoPath = opts.repoPath || ctx.liveSync?.repoPath || "";
+  if (!repoPath) return null;
+  return tauri.core.invoke<DesktopBundleResponse>("read_repo_bundle_files", {
+    repoPath,
+    pathFilter: opts.pathFilter || null,
+    maxFiles: opts.maxFiles ?? 32,
+    maxTotalBytes: opts.maxTotalBytes ?? 160 * 1024,
+  });
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+export async function saveDesktopWavFile(
+  defaultName: string,
+  wavBytes: Uint8Array
+): Promise<string | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  const dataBase64 = bytesToBase64(wavBytes);
+  return tauri.core.invoke<string | null>("save_wav_file", {
+    defaultName,
+    dataBase64,
+  });
+}
+
 export function initDesktopBridge(): void {
   const tauri = getTauri();
   if (!tauri || !tauri.core) return;
