@@ -13,7 +13,7 @@ import {
   requestRender,
   setView,
 } from "../app.ts";import { buildModel, parseDoc } from "../core/model.ts";
-import { parseCartridgeRiff } from "../core/cartridge.ts";
+import { extractPngTextChunks, parseCartridgeRiff } from "../core/cartridge.ts";
 import { clamp, dateFull } from "../core/samples.ts";
 import {
   activeStopIndex,
@@ -332,8 +332,9 @@ async function openFile(file) {
   if (!file) return;
   try {
     let text = "";
-    let fromWav = false;
-    if (file.name.toLowerCase().endsWith(".wav")) {
+    let sourceKind = "json";
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".wav")) {
       const buf = new Uint8Array(await file.arrayBuffer());
       const riff = parseCartridgeRiff(buf);
       if (!riff.validWav || !riff.gitwaveJson) {
@@ -341,7 +342,16 @@ async function openFile(file) {
         return;
       }
       text = riff.gitwaveJson;
-      fromWav = true;
+      sourceKind = "wav";
+    } else if (lower.endsWith(".png")) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const chunks = extractPngTextChunks(buf);
+      if (!chunks.GWAV) {
+        announce("PNG has no embedded GWAV quick-reboot chunk");
+        return;
+      }
+      text = chunks.GWAV;
+      sourceKind = "png";
     } else {
       text = await file.text();
     }
@@ -356,9 +366,11 @@ async function openFile(file) {
     ctx.seenSnapshotMs = Number.NaN;
     requestRender();
     announce(
-      fromWav
+      sourceKind === "wav"
         ? `recalled ${parsed.doc.repo.name} from WAV cartridge`
-        : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`
+        : sourceKind === "png"
+          ? `rebooted ${parsed.doc.repo.name} from Cover Jacket PNG`
+          : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`
     );
   } catch {
     announce("could not read that file");

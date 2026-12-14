@@ -845,3 +845,179 @@ export function estimateCartridgeSize(
     mb: Number((bytes / (1024 * 1024)).toFixed(2)),
   };
 }
+
+/* ---- Tracklist Index (shared by Cover Jacket & File Jump UI) ------------- */
+
+export interface CartridgeTrackEntry {
+  path: string;
+  kind: "preamble" | "cover" | "code";
+  startFrame: number; // 0-based page index
+  pageCount: number;
+  startSec: number;
+  durationSec: number;
+}
+
+export function buildCartridgeTracklist(
+  pages: CartridgePage[],
+  preset: CartridgePreset
+): CartridgeTrackEntry[] {
+  const frameDur = frameColumnCount(preset) / preset.colsPerSec;
+  const tracks: CartridgeTrackEntry[] = [];
+  let cursorSec = 0;
+
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const dur = p.kind === "preamble" ? 1.0 : frameDur;
+    const prev = tracks[tracks.length - 1];
+    if (prev && prev.kind === "code" && p.kind === "code" && prev.path === p.path) {
+      prev.pageCount += 1;
+      prev.durationSec = Number((prev.durationSec + dur).toFixed(2));
+    } else {
+      tracks.push({
+        path: p.path,
+        kind: p.kind,
+        startFrame: i,
+        pageCount: 1,
+        startSec: Number(cursorSec.toFixed(2)),
+        durationSec: Number(dur.toFixed(2)),
+      });
+    }
+    cursorSec += dur;
+  }
+  return tracks;
+}
+
+export function formatTrackTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+/* ---- Pure PNG tEXt Chunk Codec (Quick-Reboot Cover Art Jacket) ----------- */
+
+const PNG_SIG = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+export function crc32(bytes: Uint8Array, start = 0, end = bytes.length): number {
+  let c = 0xffffffff;
+  for (let i = start; i < end; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function isPngBytes(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length < 8) return false;
+  for (let i = 0; i < 8; i++) if (bytes[i] !== PNG_SIG[i]) return false;
+  return true;
+}
+
+function makePngTextChunk(keyword: string, value: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const keyBytes = encoder.encode(keyword.slice(0, 79));
+  const valBytes = encoder.encode(value);
+  const dataLen = keyBytes.length + 1 + valBytes.length;
+  const chunk = new Uint8Array(12 + dataLen);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, dataLen, false); // big-endian
+  chunk[4] = 0x74; // 't'
+  chunk[5] = 0x45; // 'E'
+  chunk[6] = 0x58; // 'X'
+  chunk[7] = 0x74; // 't'
+  chunk.set(keyBytes, 8);
+  chunk[8 + keyBytes.length] = 0; // null separator
+  chunk.set(valBytes, 8 + keyBytes.length + 1);
+  const sum = crc32(chunk, 4, 8 + dataLen);
+  dv.setUint32(8 + dataLen, sum, false);
+  return chunk;
+}
+
+/**
+ * Insert standard lossless PNG `tEXt` chunks cleanly right before `IEND`.
+ * Ordinary image viewers ignore them; GitWave reads `GWAV` for 0.1s reboot.
+ */
+export function injectPngTextChunks(
+  pngBytes: Uint8Array,
+  entries: Record<string, string>
+): Uint8Array {
+  if (!isPngBytes(pngBytes)) throw new Error("not a valid PNG file");
+  const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  let iendPos = -1;
+  let pos = 8;
+  while (pos + 12 <= pngBytes.length) {
+    const len = dv.getUint32(pos, false);
+    const type = String.fromCharCode(
+      pngBytes[pos + 4],
+      pngBytes[pos + 5],
+      pngBytes[pos + 6],
+      pngBytes[pos + 7]
+    );
+    if (type === "IEND") {
+      iendPos = pos;
+      break;
+    }
+    pos += 12 + len;
+  }
+  if (iendPos < 0) throw new Error("PNG missing IEND chunk");
+
+  const extraChunks = Object.entries(entries)
+    .filter(([k, v]) => k.length > 0 && typeof v === "string")
+    .map(([k, v]) => makePngTextChunk(k, v));
+  const extraLen = extraChunks.reduce((acc, c) => acc + c.length, 0);
+
+  const out = new Uint8Array(pngBytes.length + extraLen);
+  out.set(pngBytes.subarray(0, iendPos), 0);
+  let cursor = iendPos;
+  for (const c of extraChunks) {
+    out.set(c, cursor);
+    cursor += c.length;
+  }
+  out.set(pngBytes.subarray(iendPos), cursor);
+  return out;
+}
+
+export function extractPngTextChunks(pngBytes: Uint8Array): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isPngBytes(pngBytes)) return out;
+  const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  const decoder = new TextDecoder();
+  let pos = 8;
+  while (pos + 12 <= pngBytes.length) {
+    const len = dv.getUint32(pos, false);
+    const type = String.fromCharCode(
+      pngBytes[pos + 4],
+      pngBytes[pos + 5],
+      pngBytes[pos + 6],
+      pngBytes[pos + 7]
+    );
+    const dataStart = pos + 8;
+    const dataEnd = Math.min(pngBytes.length - 4, dataStart + len);
+    if (type === "tEXt") {
+      let sep = -1;
+      for (let i = dataStart; i < dataEnd; i++) {
+        if (pngBytes[i] === 0) {
+          sep = i;
+          break;
+        }
+      }
+      if (sep > dataStart) {
+        const key = decoder.decode(pngBytes.subarray(dataStart, sep));
+        const val = decoder.decode(pngBytes.subarray(sep + 1, dataEnd));
+        out[key] = val;
+      }
+    }
+    if (type === "IEND") break;
+    pos += 12 + len;
+  }
+  return out;
+}

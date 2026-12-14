@@ -140,6 +140,31 @@ async fn save_wav_file(
 }
 
 #[tauri::command]
+async fn save_png_file(
+    app: AppHandle,
+    default_name: String,
+    data_base64: String,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("GitWave Cover Jacket", &["png"])
+        .save_file(move |picked| {
+            let out = picked.and_then(|f| f.into_path().ok());
+            let _ = tx.send(out);
+        });
+    let Some(path) = rx.recv().map_err(|_| "save dialog cancelled".to_string())? else {
+        return Ok(None);
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || git_engine::decode_base64(&data_base64))
+        .await
+        .map_err(|e| format!("decode failed: {e}"))??;
+    std::fs::write(&path, &bytes).map_err(|e| format!("failed to write png: {e}"))?;
+    Ok(Some(git_engine::normalize_path_str(&path)))
+}
+
+#[tauri::command]
 async fn pick_workspace_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog().file().pick_folder(move |folder| {
@@ -211,7 +236,8 @@ fn main() {
             get_pages_status,
             open_external_url,
             read_repo_bundle_files,
-            save_wav_file
+            save_wav_file,
+            save_png_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitWave Desktop");

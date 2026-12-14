@@ -92,6 +92,19 @@ export async function saveDesktopWavFile(
   });
 }
 
+export async function saveDesktopPngFile(
+  defaultName: string,
+  pngBytes: Uint8Array
+): Promise<string | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  const dataBase64 = bytesToBase64(pngBytes);
+  return tauri.core.invoke<string | null>("save_png_file", {
+    defaultName,
+    dataBase64,
+  });
+}
+
 export function initDesktopBridge(): void {
   const tauri = getTauri();
   if (!tauri || !tauri.core) return;

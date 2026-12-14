@@ -1,11 +1,12 @@
 /**
- * cartridge.js — Bounce Repository / File to Playable AllWave WAV Cartridge.
+ * cartridge.js — Bounce Repository / File to Playable AllWave WAV Cartridge
+ * & Offline Cover Art Jacket (.png).
  *
  * Lets the user toggle between Archive Microfiche (dense 1x storage) and
- * Harmor Crisp (large 2x eye-readable spectrogram), preview the exact
- * partial-aligned bitmap frames before rendering, and export a standard
- * 48 kHz / 24-bit `.wav` with Slot-0 AllWave L2 preamble, `AQLX` byte-offset
- * index, and optional `GWAV` snapshot recall chunk.
+ * Harmor Crisp (large 2x eye-readable spectrogram), scrub frames with a fixed
+ * slider, typed page input, stationary prev/next buttons, and file-jump menu,
+ * preview & export a 1024x1024 Cover Jacket PNG with embedded GWAV quick-reboot
+ * + AQLX tracklist + AllWave L2 optical strip, and bounce 48k/24-bit WAV audio.
  *
  * Strictly zero-network, zero-innerHTML, zero ad-hoc hex colours.
  */
@@ -14,10 +15,12 @@ import { ctx, setAgent, startGesture } from "../app.ts";
 import {
   CARTRIDGE_PRESETS,
   buildCartridgePages,
+  buildCartridgeTracklist,
   buildLinearFreqGrid,
   encodeAllWaveL2Header,
   encodeCartridgeWav,
   estimateCartridgeSize,
+  formatTrackTime,
   frameColumnCount,
   getCartridgePreset,
   rasterizePageToPlane,
@@ -26,8 +29,10 @@ import {
 import {
   isDesktopRuntime,
   readDesktopRepoBundle,
+  saveDesktopPngFile,
   saveDesktopWavFile,
 } from "../desktop.ts";
+import { buildCoverJacketPngBytes, renderCoverJacketToCanvas } from "./cover-jacket.js";
 import { clear, el } from "./dom.js";
 import { announce } from "./status.ts";
 
@@ -35,9 +40,10 @@ let modalOpen = false;
 let presetId = "archive";
 let scope = "repo"; // "file" | "repo" | "history"
 let scopeTouched = false;
+let previewTab = "frames"; // "frames" | "cover"
 let includePreamble = true;
 let embedRecall = true;
-let previewIndex = 1; // default to Cover or first code page
+let previewIndex = 1;
 let loadingFiles = false;
 let bouncing = false;
 let cancelBounce = false;
@@ -118,7 +124,6 @@ function buildHistoryFilesFromDoc() {
   if (!doc) return [];
   const files = [];
 
-  /* 1. Repository & Refs Manifest */
   const refLines = [
     `# ${doc.repo.name} (${doc.repo.id})`,
     `snapshotAt: ${doc.repo.snapshotAt}`,
@@ -132,7 +137,6 @@ function buildHistoryFilesFromDoc() {
   ];
   files.push({ path: "MANIFEST.txt", content: refLines.join("\n") });
 
-  /* 2. Recent Commit Log (newest first, up to 48 commits) */
   const recent = [...doc.commits].reverse().slice(0, 48);
   const logLines = recent.map((c) => {
     const sha7 = c.sha.slice(0, 7);
@@ -142,7 +146,6 @@ function buildHistoryFilesFromDoc() {
   });
   files.push({ path: "COMMITS.log", content: logLines.join("\n") });
 
-  /* 3. Focused commit diff if present */
   const fc = ctx.focusCommit;
   if (fc && Array.isArray(fc.changes) && fc.changes.length) {
     const diffLines = [`commit ${fc.sha}`, `author: ${fc.author.name}`, `subject: ${fc.subject}`, ""];
@@ -227,7 +230,6 @@ async function ensureScopeFiles() {
     return;
   }
 
-  /* History manifest fallback (works 100% offline in standalone gitwave.html too) */
   cachedScopeKey = key;
   cachedFiles = buildHistoryFilesFromDoc();
   cachedMeta = {
@@ -241,7 +243,7 @@ async function ensureScopeFiles() {
   previewIndex = includePreamble ? 2 : 1;
 }
 
-function buildActivePages() {
+function buildActivePages(filesOverride = null) {
   const preset = getCartridgePreset(presetId);
   const meta = cachedMeta ?? {
     repoName: ctx.doc?.repo.name ?? "GitWave",
@@ -254,20 +256,17 @@ function buildActivePages() {
     branch: meta.branch,
     headSha: meta.headSha,
     snapshotAt: meta.snapshotAt,
-    files: cachedFiles,
+    files: filesOverride ?? cachedFiles,
     preset,
     waveLevels: currentWaveLevels(),
     includePreamble,
   });
 }
 
+/**
+ * Draw at exact 1:1 native [C, P] bitmap resolution (zero dropped rows, zero clipping).
+ */
 function drawPreviewCanvas(canvas, page, preset, totalPages) {
-  const g = canvas.getContext("2d");
-  if (!g) return;
-  const pal = ctx.palette;
-  const bg = pal?.bg || "black";
-  const fg = pal?.ok || "lime";
-
   const l2 = encodeAllWaveL2Header({
     rows: preset.partials,
     cols: frameColumnCount(preset),
@@ -277,30 +276,30 @@ function drawPreviewCanvas(canvas, page, preset, totalPages) {
   const raster = rasterizePageToPlane(page, preset, l2);
   const { plane, P, C } = raster;
 
-  const w = canvas.width;
-  const h = canvas.height;
-  g.fillStyle = bg;
-  g.fillRect(0, 0, w, h);
+  if (canvas.width !== C || canvas.height !== P) {
+    canvas.width = C;
+    canvas.height = P;
+  }
+  const g = canvas.getContext("2d");
+  if (!g) return;
+  const pal = ctx.palette;
+  g.fillStyle = pal?.bg || "black";
+  g.fillRect(0, 0, C, P);
 
-  g.fillStyle = fg;
-  const sx = w / C;
-  const sy = h / P;
-  const pw = Math.max(1, Math.ceil(sx));
-  const ph = Math.max(1, Math.ceil(sy));
-
+  g.fillStyle = pal?.ok || "lime";
   for (let p = 0; p < P; p++) {
     const rowOff = p * C;
-    const py = Math.floor((P - 1 - p) * sy);
+    const py = P - 1 - p;
     for (let c = 0; c < C; c++) {
       if (plane[rowOff + c] > 0.25) {
-        g.fillRect(Math.floor(c * sx), py, pw, ph);
+        g.fillRect(c, py, 1, 1);
       }
     }
   }
 }
 
-function downloadWavBlob(filename, wavBytes) {
-  const blob = new Blob([wavBytes], { type: "audio/wav" });
+function downloadBlob(filename, bytes, mime) {
+  const blob = new Blob([bytes], { type: mime });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -311,29 +310,43 @@ function downloadWavBlob(filename, wavBytes) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-async function runBounce() {
+function slugName(raw) {
+  return (raw || "gitwave")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-|-$/g, "") || "gitwave";
+}
+
+async function runBounce(singleFilePath = null) {
   if (bouncing) return;
   await ensureScopeFiles();
-  if (!cachedFiles.length) {
+  const chosenFiles = singleFilePath
+    ? cachedFiles.filter((f) => f.path === singleFilePath)
+    : cachedFiles;
+  if (!chosenFiles.length) {
     announce("no source files ready to bounce");
     return;
   }
+
   const preset = getCartridgePreset(presetId);
-  const pages = buildActivePages();
+  const pages = buildActivePages(chosenFiles);
   const meta = cachedMeta ?? {
     repoName: ctx.doc?.repo.name ?? "GitWave",
     branch: ctx.liveSync?.headRef ?? "main",
     headSha: "",
   };
+  const targetLabel = singleFilePath
+    ? singleFilePath.split("/").pop() || singleFilePath
+    : meta.repoName;
 
   bouncing = true;
   cancelBounce = false;
   bounceProgress = 0;
   bounceStatus = `Synthesizing 0 / ${pages.length} frames…`;
-  setAgent({ activity: "syncing", task: `Bouncing ${meta.repoName} WAV (${preset.id})` });
+  setAgent({ activity: "syncing", task: `Bouncing ${targetLabel} WAV (${preset.id})` });
   syncCartridgeDeck();
   renderCartridgeModal();
-  announce(`bouncing ${meta.repoName} (${preset.label})…`);
+  announce(`bouncing ${targetLabel} (${preset.label})…`);
 
   try {
     const freqs = buildLinearFreqGrid(preset.partials, preset.fMinHz, preset.fMaxHz);
@@ -356,7 +369,6 @@ async function runBounce() {
       bounceProgress = i / pages.length;
       if (modalOpen) renderCartridgeModal();
       else announce(`bouncing ${i + 1}/${pages.length}…`);
-      /* Yield one macrotask so UI & cancel button stay silky responsive */
       await new Promise((r) => setTimeout(r, 0));
 
       const raster = rasterizePageToPlane(pages[i], preset, l2);
@@ -387,13 +399,8 @@ async function runBounce() {
       gitwaveSnapshotJson: snapshotJson,
     });
 
-    const slug = (meta.repoName || "gitwave")
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-|-$/g, "");
-    const defaultName = `${slug || "gitwave"}-${preset.id}.wav`;
+    const defaultName = `${slugName(targetLabel)}-${preset.id}.wav`;
 
-    let savedLabel = defaultName;
     if (isDesktopRuntime()) {
       const savedPath = await saveDesktopWavFile(defaultName, wavBytes);
       if (!savedPath) {
@@ -402,9 +409,8 @@ async function runBounce() {
         announce("WAV save cancelled");
         return;
       }
-      savedLabel = savedPath;
     } else {
-      downloadWavBlob(defaultName, wavBytes);
+      downloadBlob(defaultName, wavBytes, "audio/wav");
     }
 
     const mb = (wavBytes.length / (1024 * 1024)).toFixed(2);
@@ -420,6 +426,52 @@ async function runBounce() {
   } finally {
     bouncing = false;
     syncCartridgeDeck();
+    renderCartridgeModal();
+  }
+}
+
+async function exportCoverJacket() {
+  if (bouncing) return;
+  await ensureScopeFiles();
+  const preset = getCartridgePreset(presetId);
+  const pages = buildActivePages();
+  const meta = cachedMeta ?? {
+    repoName: ctx.doc?.repo.name ?? "GitWave",
+    branch: ctx.liveSync?.headRef ?? "main",
+    headSha: "",
+    snapshotAt: ctx.doc?.repo.snapshotAt ?? "",
+  };
+
+  try {
+    const pngBytes = await buildCoverJacketPngBytes({
+      repoName: meta.repoName,
+      branch: meta.branch,
+      headSha: meta.headSha,
+      snapshotAt: meta.snapshotAt,
+      preset,
+      pages,
+      fileCount: cachedFiles.length,
+      embedRecall,
+    });
+    const defaultName = `${slugName(meta.repoName)}-cover.png`;
+    if (isDesktopRuntime()) {
+      const saved = await saveDesktopPngFile(defaultName, pngBytes);
+      if (!saved) {
+        bounceStatus = "Cover save cancelled";
+        renderCartridgeModal();
+        return;
+      }
+    } else {
+      downloadBlob(defaultName, pngBytes, "image/png");
+    }
+    const kb = (pngBytes.length / 1024).toFixed(0);
+    bounceStatus = `Saved ${defaultName} (${kb} KB · GWAV + AQLX embedded)`;
+    startGesture("commit", { detail: `${defaultName} (offline jacket)` });
+    setAgent({ activity: "idle", task: `Exported ${defaultName}` });
+    announce(`saved Cover Jacket ${defaultName} (${kb} KB)`);
+    renderCartridgeModal();
+  } catch (err) {
+    bounceStatus = `Cover export failed: ${err instanceof Error ? err.message : String(err)}`;
     renderCartridgeModal();
   }
 }
@@ -504,7 +556,7 @@ export function renderCartridgeModal() {
   const head = el("div", "wav-head");
   const titleBox = el("div", "wav-title-box");
   titleBox.appendChild(el("span", "wav-tag", "ALLWAVE CARTRIDGE"));
-  titleBox.appendChild(el("h2", "wav-title", "Bounce to Spectral WAV"));
+  titleBox.appendChild(el("h2", "wav-title", "Spectral WAV & Cover Jacket"));
   head.appendChild(titleBox);
 
   const closeBtn = document.createElement("button");
@@ -538,11 +590,30 @@ export function renderCartridgeModal() {
   presetRow.appendChild(toggleGroup);
   host.appendChild(presetRow);
 
-  /* 2. Source Scope */
+  /* 2. Source Scope + Preview Mode Tabs */
   const activeFile = activePreviewFile();
   const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
   const scopeRow = el("div", "wav-section");
-  scopeRow.appendChild(el("div", "wav-label", "SOURCE PAYLOAD"));
+  const scopeHeader = el("div", "wav-scope-head");
+  scopeHeader.appendChild(el("div", "wav-label", "SOURCE PAYLOAD"));
+  const tabBar = el("div", "wav-tabs");
+  for (const tb of [
+    { id: "frames", label: "Frames" },
+    { id: "cover", label: "Cover Jacket" },
+  ]) {
+    const tBtn = document.createElement("button");
+    tBtn.type = "button";
+    tBtn.className = previewTab === tb.id ? "op op-xs is-active" : "op op-xs";
+    tBtn.textContent = tb.label;
+    tBtn.addEventListener("click", () => {
+      previewTab = tb.id;
+      renderCartridgeModal();
+    });
+    tabBar.appendChild(tBtn);
+  }
+  scopeHeader.appendChild(tabBar);
+  scopeRow.appendChild(scopeHeader);
+
   const scopeBtns = el("div", "wav-scope-row");
   const scopeChoices = [
     ...(activeFile ? [{ id: "file", label: `Active file (${activeFile.path})` }] : []),
@@ -567,7 +638,7 @@ export function renderCartridgeModal() {
   scopeRow.appendChild(scopeBtns);
   host.appendChild(scopeRow);
 
-  /* 3. Live Bitmap Preview Canvas */
+  /* 3. Live Preview Area: Spectrogram Frames OR Cover Jacket */
   const preset = getCartridgePreset(presetId);
   const pages = loadingFiles ? [] : buildActivePages();
   const safeIdx = Math.max(0, Math.min(pages.length - 1, previewIndex));
@@ -576,49 +647,183 @@ export function renderCartridgeModal() {
   const previewSec = el("div", "wav-preview-wrap");
   if (loadingFiles) {
     previewSec.appendChild(el("div", "wav-loading", "Reading tracked source files…"));
-  } else if (pages.length) {
+  } else if (pages.length && previewTab === "frames") {
     const est = estimateCartridgeSize(pages, preset);
+    const tracks = buildCartridgeTracklist(pages, preset);
+
+    /* Top row: summary stats + File Jump dropdown + Bounce-this-file quick button */
     const metaBar = el("div", "wav-meta-bar");
     metaBar.appendChild(
       el(
         "span",
         "wav-meta-stat",
-        `${cachedFiles.length} ${cachedFiles.length === 1 ? "file" : "files"} · ${pages.length} frames · ${est.durationSec}s · ~${est.mb} MB`
+        `${cachedFiles.length} ${cachedFiles.length === 1 ? "file" : "files"} · ${pages.length} frames · ${formatTrackTime(est.durationSec)} · ~${est.mb} MB`
       )
     );
-    const nav = el("div", "wav-preview-nav");
+
+    const fileJumpRow = el("div", "wav-jump-row");
+    const fileSel = document.createElement("select");
+    fileSel.className = "wav-file-select";
+    fileSel.setAttribute("aria-label", "Jump to file");
+    for (const tr of tracks) {
+      const opt = document.createElement("option");
+      opt.value = String(tr.startFrame);
+      opt.textContent =
+        tr.kind === "code"
+          ? `${tr.path} (${tr.pageCount}p · ${formatTrackTime(tr.startSec)})`
+          : `${tr.path} (${formatTrackTime(tr.startSec)})`;
+      fileSel.appendChild(opt);
+    }
+
+    const syncFileDropdown = (idx) => {
+      let chosen = tracks[0]?.startFrame ?? 0;
+      for (const tr of tracks) {
+        if (tr.startFrame <= idx) chosen = tr.startFrame;
+        else break;
+      }
+      fileSel.value = String(chosen);
+    };
+    syncFileDropdown(safeIdx);
+    fileJumpRow.appendChild(fileSel);
+
+    const onlyFileBtn = document.createElement("button");
+    onlyFileBtn.type = "button";
+    onlyFileBtn.className = "op op-xs wav-only-btn";
+    onlyFileBtn.title = "Bounce just the currently previewed file to a compact .wav";
+    const updateOnlyBtn = (idx) => {
+      const cur = pages[idx];
+      const isCode = cur?.kind === "code" && cachedFiles.length > 1;
+      onlyFileBtn.hidden = !isCode;
+      onlyFileBtn.disabled = bouncing;
+      onlyFileBtn.textContent = "bounce file";
+    };
+    updateOnlyBtn(safeIdx);
+    onlyFileBtn.addEventListener("click", () => {
+      const cur = pages[previewIndex];
+      if (cur?.kind === "code") void runBounce(cur.path);
+    });
+    fileJumpRow.appendChild(onlyFileBtn);
+
+    metaBar.appendChild(fileJumpRow);
+    previewSec.appendChild(metaBar);
+
+    /* Crisp 1:1 native-resolution bitmap canvas */
+    const canvas = document.createElement("canvas");
+    canvas.className = "wav-preview-canvas";
+    drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
+    previewSec.appendChild(canvas);
+
+    /* Fixed, zero-jitter scrubber strip: [Slider] [Page # / Total] [‹][›] */
+    const navBar = el("div", "wav-scrubber-bar");
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.className = "wav-slider";
+    slider.min = "1";
+    slider.max = String(pages.length);
+    slider.step = "1";
+    slider.value = String(safeIdx + 1);
+    slider.setAttribute("aria-label", "Scrub cartridge frames");
+
+    const pageBox = el("div", "wav-page-box");
+    const pageInput = document.createElement("input");
+    pageInput.type = "number";
+    pageInput.className = "wav-page-input";
+    pageInput.min = "1";
+    pageInput.max = String(pages.length);
+    pageInput.value = String(safeIdx + 1);
+    pageInput.setAttribute("aria-label", "Frame number");
+    const pageTotal = el("span", "wav-page-total", `/ ${pages.length}`);
+    pageBox.appendChild(pageInput);
+    pageBox.appendChild(pageTotal);
+
+    const stepGroup = el("div", "wav-step-group");
     const prevBtn = document.createElement("button");
     prevBtn.type = "button";
     prevBtn.className = "op op-xs";
     prevBtn.textContent = "‹";
-    prevBtn.disabled = safeIdx <= 0;
-    prevBtn.addEventListener("click", () => {
-      previewIndex = Math.max(0, safeIdx - 1);
-      renderCartridgeModal();
-    });
+    prevBtn.title = "Previous frame";
+    prevBtn.setAttribute("aria-label", "Previous frame");
     const nextBtn = document.createElement("button");
     nextBtn.type = "button";
     nextBtn.className = "op op-xs";
     nextBtn.textContent = "›";
-    nextBtn.disabled = safeIdx >= pages.length - 1;
-    nextBtn.addEventListener("click", () => {
-      previewIndex = Math.min(pages.length - 1, safeIdx + 1);
-      renderCartridgeModal();
-    });
-    nav.appendChild(prevBtn);
-    nav.appendChild(
-      el("span", "wav-preview-pos", `${safeIdx + 1}/${pages.length} · ${pages[safeIdx].path}`)
-    );
-    nav.appendChild(nextBtn);
-    metaBar.appendChild(nav);
-    previewSec.appendChild(metaBar);
+    nextBtn.title = "Next frame";
+    nextBtn.setAttribute("aria-label", "Next frame");
+    stepGroup.appendChild(prevBtn);
+    stepGroup.appendChild(nextBtn);
 
-    const canvas = document.createElement("canvas");
-    canvas.className = "wav-preview-canvas";
-    canvas.width = 520;
-    canvas.height = 200;
-    drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
-    previewSec.appendChild(canvas);
+    /* Fast in-place update without tearing down the slider DOM during drag */
+    const setFrameLive = (nextIdx) => {
+      const clamped = Math.max(0, Math.min(pages.length - 1, nextIdx));
+      previewIndex = clamped;
+      slider.value = String(clamped + 1);
+      pageInput.value = String(clamped + 1);
+      prevBtn.disabled = clamped <= 0;
+      nextBtn.disabled = clamped >= pages.length - 1;
+      syncFileDropdown(clamped);
+      updateOnlyBtn(clamped);
+      drawPreviewCanvas(canvas, pages[clamped], preset, pages.length);
+    };
+
+    prevBtn.disabled = safeIdx <= 0;
+    nextBtn.disabled = safeIdx >= pages.length - 1;
+
+    slider.addEventListener("input", () => {
+      setFrameLive(Number(slider.value) - 1);
+    });
+    pageInput.addEventListener("change", () => {
+      const n = Number.parseInt(pageInput.value, 10);
+      if (Number.isFinite(n)) setFrameLive(n - 1);
+      else pageInput.value = String(previewIndex + 1);
+    });
+    pageInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const n = Number.parseInt(pageInput.value, 10);
+        if (Number.isFinite(n)) setFrameLive(n - 1);
+      }
+    });
+    prevBtn.addEventListener("click", () => setFrameLive(previewIndex - 1));
+    nextBtn.addEventListener("click", () => setFrameLive(previewIndex + 1));
+    fileSel.addEventListener("change", () => {
+      setFrameLive(Number(fileSel.value));
+    });
+
+    navBar.appendChild(slider);
+    navBar.appendChild(pageBox);
+    navBar.appendChild(stepGroup);
+    previewSec.appendChild(navBar);
+  } else if (pages.length && previewTab === "cover") {
+    const meta = cachedMeta ?? {
+      repoName: ctx.doc?.repo.name ?? "GitWave",
+      branch: ctx.liveSync?.headRef ?? "main",
+      headSha: "",
+      snapshotAt: ctx.doc?.repo.snapshotAt ?? "",
+    };
+    const coverWrap = el("div", "wav-cover-stage");
+    const coverCanvas = document.createElement("canvas");
+    coverCanvas.className = "wav-cover-canvas";
+    coverCanvas.width = 512;
+    coverCanvas.height = 512;
+    renderCoverJacketToCanvas(coverCanvas, {
+      repoName: meta.repoName,
+      branch: meta.branch,
+      headSha: meta.headSha,
+      snapshotAt: meta.snapshotAt,
+      preset,
+      pages,
+      fileCount: cachedFiles.length,
+    });
+    coverWrap.appendChild(coverCanvas);
+
+    const coverNote = el(
+      "div",
+      "wav-cover-note",
+      "1024×1024 lossless PNG · Embeds GWAV instant reboot + AQLX tracklist + AllWave L2 optical strip. Drop into GitWave's open button anytime to reboot offline."
+    );
+    coverWrap.appendChild(coverNote);
+    previewSec.appendChild(coverWrap);
   }
   host.appendChild(previewSec);
 
@@ -643,7 +848,7 @@ export function renderCartridgeModal() {
     })
   );
   optsRow.appendChild(
-    mkCheck(embedRecall, "Embed .gitwave recall chunk (GWAV)", (v) => {
+    mkCheck(embedRecall, "Embed .gitwave quick-reboot (GWAV)", (v) => {
       embedRecall = v;
     })
   );
@@ -681,6 +886,15 @@ export function renderCartridgeModal() {
     bounceBtn.textContent = `Bounce ${preset.label} (.wav)`;
     bounceBtn.addEventListener("click", () => void runBounce());
     foot.appendChild(bounceBtn);
+
+    const coverBtn = document.createElement("button");
+    coverBtn.type = "button";
+    coverBtn.className = "wav-cover-btn";
+    coverBtn.disabled = loadingFiles || !cachedFiles.length;
+    coverBtn.textContent = "Save Cover (.png)";
+    coverBtn.title = "Save 1024×1024 Cover Art Jacket PNG with GWAV quick-reboot + AQLX tracklist";
+    coverBtn.addEventListener("click", () => void exportCoverJacket());
+    foot.appendChild(coverBtn);
   }
   host.appendChild(foot);
 }

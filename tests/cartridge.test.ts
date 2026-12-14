@@ -5,11 +5,15 @@ import {
   FONT_5X7,
   L2_BYTES,
   buildCartridgePages,
+  buildCartridgeTracklist,
   buildLinearFreqGrid,
   crc16,
   encodeAllWaveL2Header,
   encodeCartridgeWav,
   estimateCartridgeSize,
+  extractPngTextChunks,
+  formatTrackTime,
+  injectPngTextChunks,
   parseCartridgeRiff,
   rasterizePageToPlane,
   synthesizePlaneSlot,
@@ -121,4 +125,43 @@ test("cartridge: full pipeline encodes playable 24-bit WAV with AQLX and GWAV ro
   assert.equal(parsed.aqlx.assets.length, 3);
   assert.equal(parsed.aqlx.assets[2].path, "src/hello.ts");
   assert.equal(parsed.gitwaveJson, snapshotJson);
+});
+
+test("cartridge: tracklist groups multi-page files with deterministic timestamps", () => {
+  const preset = CARTRIDGE_PRESETS.harmor;
+  const longBody = Array.from({ length: 25 }, (_, i) => `const line_${i} = ${i};`).join("\n");
+  const pages = buildCartridgePages({
+    repoName: "GitWave",
+    branch: "main",
+    headSha: "efd1755",
+    snapshotAt: "2026-12-14T00:00:00Z",
+    files: [
+      { path: "a.ts", content: longBody },
+      { path: "b.ts", content: "export const b = 2;\n" },
+    ],
+    preset,
+    includePreamble: true,
+  });
+  const tracks = buildCartridgeTracklist(pages, preset);
+  assert.equal(tracks.length, 4); // preamble + cover + a.ts (grouped) + b.ts
+  assert.equal(tracks[2].path, "a.ts");
+  assert.equal(tracks[2].pageCount, 3);
+  assert.equal(tracks[3].path, "b.ts");
+  assert.equal(tracks[3].startFrame, tracks[2].startFrame + 3);
+  assert.equal(formatTrackTime(65), "01:05");
+});
+
+test("cartridge: PNG tEXt chunk injection and extraction round-trip GWAV and AQLX", () => {
+  // Minimal valid 1x1 PNG (signature + IHDR + IEND)
+  const minimalPng = Uint8Array.from([
+    137, 80, 78, 71, 13, 10, 26, 10,
+    0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+    0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+  ]);
+  const gwav = JSON.stringify({ tool: "gitwave", schemaVersion: 1, repo: { name: "CoverTest" } });
+  const aqlx = JSON.stringify({ schema: "aqlx/1", repoName: "CoverTest" });
+  const stamped = injectPngTextChunks(minimalPng, { GWAV: gwav, AQLX: aqlx });
+  const chunks = extractPngTextChunks(stamped);
+  assert.equal(chunks.GWAV, gwav);
+  assert.equal(chunks.AQLX, aqlx);
 });

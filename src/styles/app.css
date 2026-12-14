@@ -4685,6 +4685,24 @@ select:focus {
   line-height: 1.3;
 }
 
+.wav-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wav-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.wav-tabs .op.is-active {
+  border-color: color-mix(in srgb, var(--ok) 60%, var(--line));
+  background: color-mix(in srgb, var(--ok) 15%, var(--panel));
+  color: var(--ok);
+}
+
 .wav-scope-row {
   display: flex;
   flex-wrap: wrap;
@@ -4700,7 +4718,7 @@ select:focus {
 .wav-preview-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   padding: 8px;
   border-radius: 8px;
   background: var(--panel);
@@ -4717,10 +4735,8 @@ select:focus {
 
 .wav-meta-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .wav-meta-stat {
@@ -4729,31 +4745,123 @@ select:focus {
   color: var(--ok);
 }
 
-.wav-preview-nav {
-  display: inline-flex;
+.wav-jump-row {
+  display: flex;
   align-items: center;
-  gap: 5px;
-  min-width: 0;
+  gap: 6px;
 }
 
-.wav-preview-pos {
+.wav-file-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--panel-hi);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
   font-family: var(--mono);
-  font-size: 9.5px;
-  color: var(--dim);
-  max-width: 210px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 10px;
+  padding: 4px 7px;
+  outline: none;
+}
+
+.wav-file-select:focus {
+  border-color: var(--ok);
+}
+
+.wav-only-btn {
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 
 .wav-preview-canvas {
   width: 100%;
   height: auto;
-  aspect-ratio: 520 / 200;
+  max-height: 230px;
+  object-fit: contain;
+  background: var(--bg);
   border-radius: 5px;
   border: 1px solid var(--line);
   image-rendering: pixelated;
   display: block;
+}
+
+.wav-scrubber-bar {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.wav-slider {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--ok);
+  cursor: pointer;
+}
+
+.wav-page-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+.wav-page-input {
+  width: 54px;
+  box-sizing: border-box;
+  background: var(--panel-hi);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-align: right;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.wav-page-input:focus {
+  border-color: var(--ok);
+}
+
+.wav-page-total {
+  white-space: nowrap;
+  min-width: 34px;
+}
+
+.wav-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.wav-cover-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.wav-cover-canvas {
+  width: 268px;
+  height: 268px;
+  border-radius: 8px;
+  border: 1px solid var(--line-hi);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  display: block;
+}
+
+.wav-cover-note {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--dim);
+  text-align: center;
+  max-width: 440px;
 }
 
 .wav-opts {
@@ -4804,8 +4912,8 @@ select:focus {
 }
 
 .wav-foot {
-  display: flex;
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: 1fr auto;
   gap: 8px;
 }
 
@@ -4827,7 +4935,27 @@ select:focus {
   background: color-mix(in srgb, var(--ok) 30%, var(--panel));
 }
 
-.wav-bounce-btn:disabled {
+.wav-cover-btn {
+  appearance: none;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line-hi);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, opacity 110ms ease;
+}
+
+.wav-cover-btn:hover:not(:disabled) {
+  background: var(--panel-hover);
+  border-color: color-mix(in srgb, var(--ok) 50%, var(--line-hi));
+}
+
+.wav-bounce-btn:disabled,
+.wav-cover-btn:disabled {
   opacity: 0.45;
   cursor: default;
 }
