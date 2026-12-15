@@ -138,6 +138,18 @@ export async function openDesktopExportFolder(dirPath: string): Promise<void> {
   await tauri.core.invoke("open_export_folder", { dirPath });
 }
 
+export async function unpackDesktopCartridgeFiles(
+  repoName: string,
+  files: Array<{ path: string; content: string }>
+): Promise<{ targetDir: string; writtenCount: number } | null> {
+  const tauri = getTauri();
+  if (!tauri?.core) return null;
+  return tauri.core.invoke<{ targetDir: string; writtenCount: number } | null>(
+    "unpack_cartridge_files",
+    { repoName, files }
+  );
+}
+
 export function initDesktopBridge(): void {
   const tauri = getTauri();
   if (!tauri || !tauri.core) return;

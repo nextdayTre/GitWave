@@ -7,13 +7,17 @@ import {
   buildCartridgePages,
   buildCartridgeTracklist,
   buildLinearFreqGrid,
+  compressTextPayload,
   crc16,
+  decompressTextPayload,
   encodeAllWaveL2Header,
+  encodeCartridgeFileBundle,
   encodeCartridgeWav,
   estimateCartridgeSize,
   extractPngTextChunks,
   formatTrackTime,
   injectPngTextChunks,
+  parseCartridgeFileBundle,
   parseCartridgeRiff,
   rasterizePageToPlane,
   synthesizePlaneSlot,
@@ -164,4 +168,33 @@ test("cartridge: PNG tEXt chunk injection and extraction round-trip GWAV and AQL
   const chunks = extractPngTextChunks(stamped);
   assert.equal(chunks.GWAV, gwav);
   assert.equal(chunks.AQLX, aqlx);
+});
+
+test("cartridge: GWFS source bundle validates paths, CRC16, and gzip round-trips inside PNG", async () => {
+  const bundle = encodeCartridgeFileBundle({
+    repoName: "GitWave",
+    branch: "main",
+    headSha: "efd1755",
+    files: [
+      { path: "src/index.ts", content: "export const ok = true;\n" },
+      { path: "../evil.txt", content: "should be stripped" },
+      { path: ".git/config", content: "should be stripped" },
+      { path: "README.md", content: "# Soundload\n" },
+    ],
+  });
+  assert.equal(bundle.files.length, 2);
+  assert.equal(bundle.files[0].path, "README.md");
+  assert.equal(bundle.files[1].path, "src/index.ts");
+
+  const compressed = await compressTextPayload(JSON.stringify(bundle));
+  assert.ok(compressed.startsWith("gz:") || compressed.startsWith("raw:"));
+  const restoredJson = await decompressTextPayload(compressed);
+  const parsed = parseCartridgeFileBundle(restoredJson);
+  assert.ok(parsed);
+  assert.equal(parsed.files.length, 2);
+  assert.equal(parsed.crc16, bundle.crc16);
+
+  /* Corrupt CRC is rejected */
+  const tampered = JSON.stringify({ ...bundle, crc16: "0000" });
+  assert.equal(parseCartridgeFileBundle(tampered), null);
 });

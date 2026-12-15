@@ -188,6 +188,35 @@ fn open_export_folder(dir_path: String) -> Result<(), String> {
     git_engine::open_folder_in_explorer(&PathBuf::from(dir_path))
 }
 
+#[derive(serde::Deserialize)]
+struct UnpackFileEntry {
+    path: String,
+    content: String,
+}
+
+#[tauri::command]
+async fn unpack_cartridge_files(
+    app: AppHandle,
+    repo_name: String,
+    files: Vec<UnpackFileEntry>,
+) -> Result<Option<Value>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let out = folder.and_then(|f| f.into_path().ok());
+        let _ = tx.send(out);
+    });
+    let Some(parent_dir) = rx.recv().map_err(|_| "folder picker cancelled".to_string())? else {
+        return Ok(None);
+    };
+    let pairs: Vec<(String, String)> = files.into_iter().map(|f| (f.path, f.content)).collect();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        git_engine::unpack_cartridge_files(&parent_dir, &repo_name, &pairs)
+    })
+    .await
+    .map_err(|e| format!("unpack task failed: {e}"))??;
+    Ok(Some(res))
+}
+
 #[tauri::command]
 async fn pick_workspace_folder(app: AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -264,7 +293,8 @@ fn main() {
             save_png_file,
             get_default_export_dir,
             write_export_file,
-            open_export_folder
+            open_export_folder,
+            unpack_cartridge_files
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitWave Desktop");

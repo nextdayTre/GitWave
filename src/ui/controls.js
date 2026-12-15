@@ -11,9 +11,18 @@ import {
   installDocument,
   loadDemoDocument,
   requestRender,
+  setAgent,
   setView,
-} from "../app.ts";import { buildModel, parseDoc } from "../core/model.ts";
-import { extractPngTextChunks, parseCartridgeRiff } from "../core/cartridge.ts";
+  startGesture,
+} from "../app.ts";
+import { buildModel, parseDoc } from "../core/model.ts";
+import {
+  decompressTextPayload,
+  extractPngTextChunks,
+  parseCartridgeFileBundle,
+  parseCartridgeRiff,
+} from "../core/cartridge.ts";
+import { isDesktopRuntime, unpackDesktopCartridgeFiles } from "../desktop.ts";
 import { clamp, dateFull } from "../core/samples.ts";
 import {
   activeStopIndex,
@@ -328,11 +337,70 @@ function reloadDemo() {
   }
 }
 
+function showCartridgeBanner(bundle, sourceLabel) {
+  const banner = document.getElementById("cartridgeBanner");
+  if (!banner) return;
+  clear(banner);
+  if (!bundle || !bundle.files.length) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  banner.appendChild(el("span", "cartridge-banner-dot"));
+  banner.appendChild(
+    el(
+      "span",
+      "cartridge-banner-text",
+      `REBOOTED ${bundle.repoName} · ${bundle.files.length} verified files (CRC ${bundle.crc16}) from ${sourceLabel}`
+    )
+  );
+
+  if (isDesktopRuntime()) {
+    const unpackBtn = document.createElement("button");
+    unpackBtn.type = "button";
+    unpackBtn.className = "op op-xs cartridge-unpack-btn";
+    unpackBtn.textContent = "Unpack to Folder…";
+    unpackBtn.addEventListener("click", () => {
+      unpackBtn.disabled = true;
+      unpackBtn.textContent = "Unpacking…";
+      void unpackDesktopCartridgeFiles(bundle.repoName, bundle.files)
+        .then((res) => {
+          if (res) {
+            startGesture("clone", { detail: `unpacked ${res.writtenCount} files` });
+            setAgent({ activity: "idle", task: `Unpacked ${res.writtenCount} files` });
+            announce(`unpacked ${res.writtenCount} files -> ${res.targetDir}`);
+            banner.hidden = true;
+          } else {
+            unpackBtn.disabled = false;
+            unpackBtn.textContent = "Unpack to Folder…";
+          }
+        })
+        .catch((err) => {
+          announce(`unpack failed: ${err instanceof Error ? err.message : String(err)}`);
+          unpackBtn.disabled = false;
+          unpackBtn.textContent = "Unpack to Folder…";
+        });
+    });
+    banner.appendChild(unpackBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "op op-xs";
+  closeBtn.textContent = "×";
+  closeBtn.setAttribute("aria-label", "Dismiss cartridge banner");
+  closeBtn.addEventListener("click", () => {
+    banner.hidden = true;
+  });
+  banner.appendChild(closeBtn);
+}
+
 async function openFile(file) {
   if (!file) return;
   try {
     let text = "";
     let sourceKind = "json";
+    let unpackedBundle = null;
     const lower = file.name.toLowerCase();
     if (lower.endsWith(".wav")) {
       const buf = new Uint8Array(await file.arrayBuffer());
@@ -352,6 +420,14 @@ async function openFile(file) {
       }
       text = chunks.GWAV;
       sourceKind = "png";
+      if (chunks.GWFS) {
+        try {
+          const rawBundle = await decompressTextPayload(chunks.GWFS);
+          unpackedBundle = parseCartridgeFileBundle(rawBundle);
+        } catch {
+          unpackedBundle = null;
+        }
+      }
     } else {
       text = await file.text();
     }
@@ -365,11 +441,26 @@ async function openFile(file) {
     installDocument(parsed.doc, view);
     ctx.seenSnapshotMs = Number.NaN;
     requestRender();
+
+    if (sourceKind === "png" || sourceKind === "wav") {
+      startGesture("clone", { detail: `${parsed.doc.repo.name} (${sourceKind.toUpperCase()} reboot)` });
+      setAgent({
+        activity: "idle",
+        repo: parsed.doc.repo.name,
+        task: unpackedBundle
+          ? `Rebooted ${parsed.doc.repo.name} (${unpackedBundle.files.length} files ready)`
+          : `Rebooted ${parsed.doc.repo.name} from ${sourceKind.toUpperCase()}`,
+      });
+    }
+    showCartridgeBanner(unpackedBundle, file.name);
+
     announce(
       sourceKind === "wav"
         ? `recalled ${parsed.doc.repo.name} from WAV cartridge`
         : sourceKind === "png"
-          ? `rebooted ${parsed.doc.repo.name} from Cover Jacket PNG`
+          ? unpackedBundle
+            ? `rebooted ${parsed.doc.repo.name} + ${unpackedBundle.files.length} files from Cover Jacket PNG`
+            : `rebooted ${parsed.doc.repo.name} from Cover Jacket PNG`
           : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`
     );
   } catch {
@@ -536,6 +627,36 @@ export function initControls() {
       input.value = "";
     });
   }
+
+  /* Global drag-and-drop for instant .png / .wav / .gitwave cartridge reboot */
+  let dragDepth = 0;
+  const veil = $("dropVeil");
+  const isFileDrag = (e) =>
+    Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+  window.addEventListener("dragenter", (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    if (veil) veil.hidden = false;
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!isFileDrag(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && veil) veil.hidden = true;
+  });
+  window.addEventListener("drop", (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    if (veil) veil.hidden = true;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) void openFile(file);
+  });
 
   document.addEventListener("click", (event) => {
     const menu = $("themeMenu");

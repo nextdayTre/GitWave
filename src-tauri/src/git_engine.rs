@@ -1968,3 +1968,71 @@ pub fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
         return Ok(());
     }
 }
+
+pub fn unpack_cartridge_files(
+    parent_dir: &Path,
+    repo_name: &str,
+    files: &[(String, String)],
+) -> Result<Value, String> {
+    let slug: String = repo_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let base_name = if slug.is_empty() {
+        "gitwave-restored".to_string()
+    } else {
+        format!("{slug}-restored")
+    };
+
+    fs::create_dir_all(parent_dir).map_err(|e| format!("failed to prepare destination: {e}"))?;
+    let mut target_dir = parent_dir.join(&base_name);
+    let mut suffix = 2u32;
+    while target_dir.exists() {
+        target_dir = parent_dir.join(format!("{base_name}-{suffix}"));
+        suffix += 1;
+    }
+    fs::create_dir_all(&target_dir).map_err(|e| format!("failed to create folder: {e}"))?;
+    let canon_root = fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
+
+    let mut written: usize = 0;
+    for (rel_raw, content) in files {
+        let rel = rel_raw.replace('\\', "/").trim_start_matches('/').trim().to_string();
+        if rel.is_empty()
+            || rel.contains("..")
+            || rel.contains(':')
+            || rel == ".git"
+            || rel.starts_with(".git/")
+            || rel.contains("/.git/")
+        {
+            continue;
+        }
+        let dest = canon_root.join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create dir for {rel}: {e}"))?;
+        }
+        let canon_parent = dest
+            .parent()
+            .and_then(|p| fs::canonicalize(p).ok())
+            .unwrap_or_else(|| canon_root.clone());
+        if !canon_parent.starts_with(&canon_root) {
+            continue;
+        }
+        fs::write(&dest, content.as_bytes()).map_err(|e| format!("failed to write {rel}: {e}"))?;
+        written += 1;
+    }
+
+    let _ = open_folder_in_explorer(&canon_root);
+
+    Ok(json!({
+        "targetDir": normalize_path_str(&canon_root),
+        "writtenCount": written
+    }))
+}

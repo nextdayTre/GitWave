@@ -48,6 +48,8 @@ let scope = "repo"; // "file" | "repo" | "history"
 let scopeTouched = false;
 let previewTab = "frames"; // "frames" | "cover"
 let previewZoom1to1 = false;
+let coverBackdropImg = null;
+let coverBackdropName = "";
 let outputDir = "";
 let outputDirLoaded = false;
 let includePreamble = true;
@@ -506,7 +508,10 @@ async function exportCoverJacket() {
       preset,
       pages,
       fileCount: cachedFiles.length,
+      files: cachedFiles,
+      backdropImg: coverBackdropImg,
       embedRecall,
+      embedFiles: embedRecall,
     });
     const defaultName = `${slugName(meta.repoName)}-cover.png`;
     let savedFullPath = defaultName;
@@ -533,7 +538,7 @@ async function exportCoverJacket() {
       downloadBlob(defaultName, pngBytes, "image/png");
     }
     const kb = (pngBytes.length / 1024).toFixed(0);
-    bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX embedded)`;
+    bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX + ${cachedFiles.length} files embedded)`;
     startGesture("commit", { detail: `${defaultName} (offline jacket)` });
     setAgent({ activity: "idle", task: `Exported ${defaultName}` });
     announce(`saved Cover Jacket: ${savedFullPath}`);
@@ -911,13 +916,57 @@ export function renderCartridgeModal() {
       preset,
       pages,
       fileCount: cachedFiles.length,
+      backdropImg: coverBackdropImg,
+      embedFiles: embedRecall,
     });
     coverWrap.appendChild(coverCanvas);
+
+    const artRow = el("div", "wav-cover-art-row");
+    const artInput = document.createElement("input");
+    artInput.type = "file";
+    artInput.accept = "image/*";
+    artInput.hidden = true;
+    artInput.addEventListener("change", () => {
+      const f = artInput.files?.[0];
+      if (!f) return;
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        coverBackdropImg = img;
+        coverBackdropName = f.name;
+        renderCartridgeModal();
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    });
+    const artBtn = document.createElement("button");
+    artBtn.type = "button";
+    artBtn.className = "op op-xs";
+    artBtn.textContent = coverBackdropName ? `Art: ${coverBackdropName}` : "Custom artwork…";
+    artBtn.title = "Blend a custom image behind the 3D wavetable centerpiece";
+    artBtn.addEventListener("click", () => artInput.click());
+    artRow.appendChild(artInput);
+    artRow.appendChild(artBtn);
+
+    if (coverBackdropImg) {
+      const clearArt = document.createElement("button");
+      clearArt.type = "button";
+      clearArt.className = "op op-xs";
+      clearArt.textContent = "Clear art";
+      clearArt.addEventListener("click", () => {
+        coverBackdropImg = null;
+        coverBackdropName = "";
+        renderCartridgeModal();
+      });
+      artRow.appendChild(clearArt);
+    }
+    coverWrap.appendChild(artRow);
 
     const coverNote = el(
       "div",
       "wav-cover-note",
-      "1024×1024 lossless PNG · Embeds GWAV instant reboot + AQLX tracklist + AllWave L2 optical strip. Drop into GitWave's open button anytime to reboot offline."
+      `1024×1024 lossless PNG · Embeds GWAV reboot + AQLX tracklist + GWFS (${cachedFiles.length} compressed source files) + AllWave L2 optical strip. Drag onto GitWave anytime to reboot & replicate offline.`
     );
     coverWrap.appendChild(coverNote);
     previewSec.appendChild(coverWrap);

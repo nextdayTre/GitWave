@@ -16,8 +16,10 @@
 import { ctx } from "../app.ts";
 import {
   buildCartridgeTracklist,
+  compressTextPayload,
   crc16Hex,
   encodeAllWaveL2Header,
+  encodeCartridgeFileBundle,
   estimateCartridgeSize,
   formatTrackTime,
   frameColumnCount,
@@ -37,32 +39,42 @@ function withAlpha(hex, alpha) {
 /**
  * Draw the repository's real 3D isometric wavetable topography into the jacket artwork frame.
  */
-function drawWavetableArt(g, pal, x, y, w, h) {
+function drawWavetableArt(g, pal, x, y, w, h, backdropImg = null) {
   const slices = ctx.depthSlices && ctx.depthSlices.length
     ? ctx.depthSlices
     : ctx.slots && ctx.slots.length
       ? [{ slots: ctx.slots }]
       : [];
 
-  /* Deep subtle viewport frame + radial glow */
+  /* Deep subtle viewport frame + optional custom album-art backdrop + radial glow */
   g.save();
   g.beginPath();
   g.roundRect(x, y, w, h, 14);
   g.clip();
 
-  const rad = g.createRadialGradient(
-    x + w * 0.5,
-    y + h * 0.52,
-    18,
-    x + w * 0.5,
-    y + h * 0.52,
-    w * 0.62
-  );
-  rad.addColorStop(0, withAlpha(pal.ok, 0.16));
-  rad.addColorStop(0.55, withAlpha(pal.panel, 0.92));
-  rad.addColorStop(1, pal.bg);
-  g.fillStyle = rad;
-  g.fillRect(x, y, w, h);
+  if (backdropImg && backdropImg.width > 0 && backdropImg.height > 0) {
+    /* Center-crop cover image cleanly, then apply a moody dark veil so the 3D wavetable pops */
+    const scale = Math.max(w / backdropImg.width, h / backdropImg.height);
+    const dw = backdropImg.width * scale;
+    const dh = backdropImg.height * scale;
+    g.drawImage(backdropImg, x + (w - dw) * 0.5, y + (h - dh) * 0.5, dw, dh);
+    g.fillStyle = withAlpha(pal.bg, 0.52);
+    g.fillRect(x, y, w, h);
+  } else {
+    const rad = g.createRadialGradient(
+      x + w * 0.5,
+      y + h * 0.52,
+      18,
+      x + w * 0.5,
+      y + h * 0.52,
+      w * 0.62
+    );
+    rad.addColorStop(0, withAlpha(pal.ok, 0.16));
+    rad.addColorStop(0.55, withAlpha(pal.panel, 0.92));
+    rad.addColorStop(1, pal.bg);
+    g.fillStyle = rad;
+    g.fillRect(x, y, w, h);
+  }
 
   /* Faint perspective base grid */
   g.strokeStyle = withAlpha(pal.line, 0.45);
@@ -194,6 +206,8 @@ export function renderCoverJacketToCanvas(canvas, info) {
     preset,
     pages = [],
     fileCount = 0,
+    backdropImg = null,
+    embedFiles = true,
   } = info;
   const pal = ctx.palette;
   if (!pal) return;
@@ -236,7 +250,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
   g.stroke();
 
   /* 3. Centerpiece 3D Wavetable Art */
-  drawWavetableArt(g, pal, 52, 102, 920, 420);
+  drawWavetableArt(g, pal, 52, 102, 920, 420, backdropImg);
 
   /* 4. Repo Identity & Cryptographic Seal */
   g.textAlign = "left";
@@ -324,7 +338,11 @@ export function renderCoverJacketToCanvas(canvas, info) {
   g.textAlign = "left";
   g.fillStyle = pal.dimmer;
   g.font = '500 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
-  g.fillText("L2 OPTICAL HEADER (ST/CRC16) · EMBEDDED PNG CHUNKS: GWAV + AQLX", 52, 970);
+  const chunkTag =
+    embedFiles && fileCount > 0
+      ? `L2 OPTICAL (ST/CRC16) · EMBEDDED: GWAV + AQLX + GWFS (${fileCount} FILES)`
+      : "L2 OPTICAL HEADER (ST/CRC16) · EMBEDDED PNG CHUNKS: GWAV + AQLX";
+  g.fillText(chunkTag, 52, 970);
   g.textAlign = "right";
   g.fillText("NON-EXECUTABLE · AIR-GAP READY", 972, 970);
 
@@ -333,7 +351,8 @@ export function renderCoverJacketToCanvas(canvas, info) {
 
 /**
  * Render the 1024x1024 Cover Jacket and return lossless PNG bytes with embedded
- * `GWAV` (full .gitwave snapshot) and `AQLX` (tracklist index) tEXt chunks.
+ * `GWAV` (full .gitwave snapshot), `AQLX` (tracklist index), and compressed
+ * `GWFS` (source file bundle for 1-click offline repo replication).
  */
 export async function buildCoverJacketPngBytes(info) {
   const canvas = document.createElement("canvas");
@@ -361,6 +380,15 @@ export async function buildCoverJacketPngBytes(info) {
   const chunks = { AQLX: aqlxSummary };
   if (info.embedRecall !== false && ctx.doc) {
     chunks.GWAV = JSON.stringify(ctx.doc);
+  }
+  if (info.embedFiles !== false && Array.isArray(info.files) && info.files.length) {
+    const bundle = encodeCartridgeFileBundle({
+      repoName: info.repoName,
+      branch: info.branch,
+      headSha: info.headSha,
+      files: info.files,
+    });
+    chunks.GWFS = await compressTextPayload(JSON.stringify(bundle));
   }
   return injectPngTextChunks(rawBytes, chunks);
 }

@@ -1021,3 +1021,129 @@ export function extractPngTextChunks(pngBytes: Uint8Array): Record<string, strin
   }
   return out;
 }
+
+/* ---- GWFS Embedded Source File Bundle (PNG Cover Quick-Replication) ------ */
+
+export interface CartridgeFileBundle {
+  schema: "gwfs/1";
+  repoName: string;
+  branch: string;
+  headSha: string;
+  crc16: string;
+  files: CartridgeSourceFile[];
+}
+
+export function sanitizeBundleRelPath(raw: string): string | null {
+  const clean = String(raw ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .trim();
+  if (
+    !clean ||
+    clean.includes("..") ||
+    clean.includes(":") ||
+    clean === ".git" ||
+    clean.startsWith(".git/") ||
+    clean.includes("/.git/")
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+export function encodeCartridgeFileBundle(params: {
+  repoName: string;
+  branch: string;
+  headSha: string;
+  files: CartridgeSourceFile[];
+}): CartridgeFileBundle {
+  const cleanFiles: CartridgeSourceFile[] = [];
+  for (const f of params.files) {
+    const safePath = sanitizeBundleRelPath(f.path);
+    if (!safePath) continue;
+    cleanFiles.push({ path: safePath, content: String(f.content ?? "") });
+  }
+  cleanFiles.sort((a, b) => a.path.localeCompare(b.path));
+  const digestSeed = cleanFiles.map((f) => `${f.path}\0${f.content}`).join("\0");
+  return {
+    schema: "gwfs/1",
+    repoName: String(params.repoName || "repo").slice(0, 80),
+    branch: String(params.branch || "main").slice(0, 80),
+    headSha: String(params.headSha || "").slice(0, 40),
+    crc16: crc16Hex(digestSeed),
+    files: cleanFiles,
+  };
+}
+
+export function parseCartridgeFileBundle(rawJson: string): CartridgeFileBundle | null {
+  try {
+    const obj = JSON.parse(rawJson);
+    if (!obj || obj.schema !== "gwfs/1" || !Array.isArray(obj.files)) return null;
+    const files: CartridgeSourceFile[] = [];
+    for (const item of obj.files) {
+      if (!item || typeof item.path !== "string" || typeof item.content !== "string") continue;
+      const safePath = sanitizeBundleRelPath(item.path);
+      if (!safePath) continue;
+      files.push({ path: safePath, content: item.content });
+    }
+    const digestSeed = files.map((f) => `${f.path}\0${f.content}`).join("\0");
+    const actualCrc = crc16Hex(digestSeed);
+    if (typeof obj.crc16 === "string" && obj.crc16 && obj.crc16 !== actualCrc) {
+      return null;
+    }
+    return {
+      schema: "gwfs/1",
+      repoName: String(obj.repoName || "repo"),
+      branch: String(obj.branch || "main"),
+      headSha: String(obj.headSha || ""),
+      crc16: actualCrc,
+      files,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Compress UTF-8 text via native CompressionStream("gzip") when available,
+ * falling back cleanly to plain JSON ("raw:") when unavailable.
+ */
+export async function compressTextPayload(text: string): Promise<string> {
+  if (typeof CompressionStream === "function") {
+    try {
+      const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+      const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+      return `gz:${bytesToBase64(buf)}`;
+    } catch {
+      /* fall back to raw */
+    }
+  }
+  return `raw:${text}`;
+}
+
+export async function decompressTextPayload(encoded: string): Promise<string> {
+  if (encoded.startsWith("gz:") && typeof DecompressionStream === "function") {
+    const bytes = base64ToBytes(encoded.slice(3));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).text();
+  }
+  if (encoded.startsWith("raw:")) return encoded.slice(4);
+  return encoded;
+}

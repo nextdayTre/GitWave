@@ -10878,6 +10878,412 @@ function extractPngTextChunks(pngBytes) {
 	}
 	return out;
 }
+function sanitizeBundleRelPath(raw) {
+	const clean = String(raw ?? "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
+	if (!clean || clean.includes("..") || clean.includes(":") || clean === ".git" || clean.startsWith(".git/") || clean.includes("/.git/")) return null;
+	return clean;
+}
+function encodeCartridgeFileBundle(params) {
+	const cleanFiles = [];
+	for (const f of params.files) {
+		const safePath = sanitizeBundleRelPath(f.path);
+		if (!safePath) continue;
+		cleanFiles.push({
+			path: safePath,
+			content: String(f.content ?? "")
+		});
+	}
+	cleanFiles.sort((a, b) => a.path.localeCompare(b.path));
+	const digestSeed = cleanFiles.map((f) => `${f.path}\0${f.content}`).join("\0");
+	return {
+		schema: "gwfs/1",
+		repoName: String(params.repoName || "repo").slice(0, 80),
+		branch: String(params.branch || "main").slice(0, 80),
+		headSha: String(params.headSha || "").slice(0, 40),
+		crc16: crc16Hex(digestSeed),
+		files: cleanFiles
+	};
+}
+function parseCartridgeFileBundle(rawJson) {
+	try {
+		const obj = JSON.parse(rawJson);
+		if (!obj || obj.schema !== "gwfs/1" || !Array.isArray(obj.files)) return null;
+		const files = [];
+		for (const item of obj.files) {
+			if (!item || typeof item.path !== "string" || typeof item.content !== "string") continue;
+			const safePath = sanitizeBundleRelPath(item.path);
+			if (!safePath) continue;
+			files.push({
+				path: safePath,
+				content: item.content
+			});
+		}
+		const actualCrc = crc16Hex(files.map((f) => `${f.path}\0${f.content}`).join("\0"));
+		if (typeof obj.crc16 === "string" && obj.crc16 && obj.crc16 !== actualCrc) return null;
+		return {
+			schema: "gwfs/1",
+			repoName: String(obj.repoName || "repo"),
+			branch: String(obj.branch || "main"),
+			headSha: String(obj.headSha || ""),
+			crc16: actualCrc,
+			files
+		};
+	} catch {
+		return null;
+	}
+}
+function bytesToBase64$1(bytes) {
+	const chunkSize = 32768;
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += chunkSize) {
+		const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+		binary += String.fromCharCode(...sub);
+	}
+	return btoa(binary);
+}
+function base64ToBytes(b64) {
+	const binary = atob(b64);
+	const out = new Uint8Array(new ArrayBuffer(binary.length));
+	for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+	return out;
+}
+/**
+* Compress UTF-8 text via native CompressionStream("gzip") when available,
+* falling back cleanly to plain JSON ("raw:") when unavailable.
+*/
+async function compressTextPayload(text) {
+	if (typeof CompressionStream === "function") try {
+		const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+		return `gz:${bytesToBase64$1(new Uint8Array(await new Response(stream).arrayBuffer()))}`;
+	} catch {}
+	return `raw:${text}`;
+}
+async function decompressTextPayload(encoded) {
+	if (encoded.startsWith("gz:") && typeof DecompressionStream === "function") {
+		const bytes = base64ToBytes(encoded.slice(3));
+		const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+		return new Response(stream).text();
+	}
+	if (encoded.startsWith("raw:")) return encoded.slice(4);
+	return encoded;
+}
+// src/desktop.ts
+/**
+* desktop.ts — zero-network Tauri 2 native desktop bridge adapter.
+*
+* When running inside standalone `gitwave.html` in a regular browser,
+* `window.__TAURI__` is undefined and this module is a clean no-op (zero
+* network calls, zero URLs, 100% offline compliant).
+*
+* When running inside the cross-platform Tauri 2 desktop app (Windows / macOS /
+* Linux), it binds GitWave directly to native Rust IPC commands (`discover_repos`,
+* `load_repo_snapshot`, `read_repo_file`, `pick_workspace_folder`) and listens
+* for live Agent Bridge events emitted by Tauri's built-in local bridge.
+*/
+function getTauri() {
+	if (typeof window === "undefined") return null;
+	const t = window.__TAURI__;
+	return t && t.core && typeof t.core.invoke === "function" ? t : null;
+}
+function isDesktopRuntime() {
+	return getTauri() !== null;
+}
+async function readDesktopRepoBundle(opts = {}) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const repoPath = opts.repoPath || ctx.liveSync?.repoPath || "";
+	if (!repoPath) return null;
+	return tauri.core.invoke("read_repo_bundle_files", {
+		repoPath,
+		pathFilter: opts.pathFilter || null,
+		maxFiles: opts.maxFiles ?? 32,
+		maxTotalBytes: opts.maxTotalBytes ?? 163840
+	});
+}
+function bytesToBase64(bytes) {
+	const chunkSize = 32768;
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += chunkSize) {
+		const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+		binary += String.fromCharCode(...sub);
+	}
+	return btoa(binary);
+}
+async function saveDesktopWavFile(defaultName, wavBytes) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const dataBase64 = bytesToBase64(wavBytes);
+	return tauri.core.invoke("save_wav_file", {
+		defaultName,
+		dataBase64
+	});
+}
+async function saveDesktopPngFile(defaultName, pngBytes) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const dataBase64 = bytesToBase64(pngBytes);
+	return tauri.core.invoke("save_png_file", {
+		defaultName,
+		dataBase64
+	});
+}
+async function getDesktopDefaultExportDir() {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	return tauri.core.invoke("get_default_export_dir");
+}
+async function pickDesktopExportDir() {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	return tauri.core.invoke("pick_workspace_folder");
+}
+async function writeDesktopExportFile(dirPath, filename, bytes) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	const dataBase64 = bytesToBase64(bytes);
+	return tauri.core.invoke("write_export_file", {
+		dirPath,
+		filename,
+		dataBase64
+	});
+}
+async function openDesktopExportFolder(dirPath) {
+	const tauri = getTauri();
+	if (!tauri?.core || !dirPath) return;
+	await tauri.core.invoke("open_export_folder", { dirPath });
+}
+async function unpackDesktopCartridgeFiles(repoName, files) {
+	const tauri = getTauri();
+	if (!tauri?.core) return null;
+	return tauri.core.invoke("unpack_cartridge_files", {
+		repoName,
+		files
+	});
+}
+function initDesktopBridge() {
+	const tauri = getTauri();
+	if (!tauri || !tauri.core) return;
+	const invoke = tauri.core.invoke;
+	const gw = window.gitwave;
+	if (!gw) return;
+	let loadSeq = 0;
+	let activeRepoPath = "";
+	let cachedRepos = [];
+	let activeSync = null;
+	async function handleAction(action) {
+		if (!action || typeof action.method !== "string") return;
+		const params = action.params ?? {};
+		if (action.method === "readFile") {
+			const relPath = typeof params.path === "string" ? params.path : "";
+			try {
+				const file = await invoke("read_repo_file", {
+					repoPath: activeRepoPath,
+					relPath
+				});
+				gw.setFilePreview?.(file);
+			} catch (err) {
+				gw.setFilePreview?.({
+					path: relPath,
+					error: err instanceof Error ? err.message : String(err)
+				});
+			}
+			return;
+		}
+		if (action.method === "pickFolder") {
+			try {
+				const picked = await invoke("pick_workspace_folder");
+				if (!picked) return;
+				const repos = await invoke("discover_repos", { rootPath: picked });
+				cachedRepos = Array.isArray(repos) ? repos : [];
+				const firstReal = cachedRepos.find((r) => r.repoPath && !r.unborn);
+				if (firstReal?.repoPath) await handleAction({
+					method: "loadRepo",
+					params: { path: firstReal.repoPath }
+				});
+				else gw.applyLiveState?.({
+					repos: cachedRepos,
+					onAction: handleAction,
+					announceText: `mounted ${picked} (${cachedRepos.length} repos)`
+				});
+			} catch (err) {
+				gw.applyLiveState?.({ announceText: `could not open folder: ${err instanceof Error ? err.message : String(err)}` });
+			}
+			return;
+		}
+		if (action.method === "openExternal") {
+			const url = typeof params.url === "string" ? params.url : "";
+			if (!url) return;
+			try {
+				await invoke("open_external_url", { url });
+			} catch (err) {
+				ctx.syncPanel.lastOk = false;
+				ctx.syncPanel.lastMessage = err instanceof Error ? err.message : String(err);
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "getPagesStatus") {
+			const target = activeRepoPath;
+			if (!target) return;
+			ctx.livePages = {
+				repoPath: target,
+				loading: true
+			};
+			requestRender();
+			try {
+				const res = await invoke("get_pages_status", { repoPath: target });
+				if (target !== activeRepoPath) return;
+				ctx.livePages = {
+					...res,
+					repoPath: target,
+					loading: false
+				};
+				requestRender();
+			} catch (err) {
+				if (target !== activeRepoPath) return;
+				ctx.livePages = {
+					repoPath: target,
+					loading: false,
+					available: false,
+					reason: "error",
+					error: err instanceof Error ? err.message : String(err)
+				};
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "syncAction") {
+			const target = activeRepoPath;
+			if (!target || ctx.syncPanel.busy) return;
+			const mode = typeof params.mode === "string" ? params.mode : "fetch";
+			const message = typeof params.message === "string" ? params.message : null;
+			const repoName = ctx.liveSync?.repoName ?? "repo";
+			ctx.syncPanel.busy = true;
+			ctx.syncPanel.lastOk = null;
+			ctx.syncPanel.lastMessage = mode === "commit-push" ? "Staging, committing & pushing…" : mode === "push" ? "Pushing to origin…" : mode === "pull" ? "Pulling from origin…" : "Fetching origin…";
+			ctx.syncPanel.lastRepoPath = target;
+			setAgent({
+				activity: mode === "push" || mode === "commit-push" ? "pushing" : "syncing",
+				task: `${mode} ${repoName}`
+			});
+			requestRender();
+			try {
+				const res = await invoke("git_sync_action", {
+					repoPath: target,
+					mode,
+					message
+				});
+				const gestureId = normalizeGestureId(res.gesture ?? null);
+				if (gestureId) startGesture(gestureId, { detail: res.message || `${repoName} (${res.branch ?? ""})` });
+				ctx.syncPanel.busy = false;
+				ctx.syncPanel.lastOk = Boolean(res.ok);
+				ctx.syncPanel.lastMessage = res.message ?? (res.ok ? "Synced" : "Sync failed");
+				ctx.syncPanel.lastRepoPath = target;
+				setAgent({
+					activity: "idle",
+					task: ctx.syncPanel.lastMessage
+				});
+				try {
+					const repos = await invoke("discover_repos", {});
+					if (Array.isArray(repos)) cachedRepos = repos;
+				} catch {}
+				await handleAction({ method: "refresh" });
+				if (res.pushed && target === activeRepoPath) handleAction({ method: "getPagesStatus" });
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				ctx.syncPanel.busy = false;
+				ctx.syncPanel.lastOk = false;
+				ctx.syncPanel.lastMessage = msg;
+				ctx.syncPanel.lastRepoPath = target;
+				startGesture("conflict", { detail: msg });
+				setAgent({
+					activity: "idle",
+					task: "Sync error"
+				});
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "loadRepo" || action.method === "refresh") {
+			const mySeq = ++loadSeq;
+			const target = action.method === "loadRepo" && typeof params.path === "string" ? params.path : activeRepoPath;
+			if (!target) return;
+			if (action.method === "loadRepo" && target !== activeRepoPath) {
+				ctx.livePages = null;
+				if (ctx.syncPanel.lastRepoPath !== target) {
+					ctx.syncPanel.lastOk = null;
+					ctx.syncPanel.lastMessage = "";
+				}
+			}
+			try {
+				const res = await invoke("load_repo_snapshot", {
+					repoPath: target,
+					force: action.method === "refresh"
+				});
+				if (mySeq !== loadSeq) return;
+				if (res.unborn || !res.doc) {
+					gw.applyLiveState?.({
+						repos: cachedRepos,
+						onAction: handleAction,
+						announceText: `${res.sync?.repoName ?? "repo"} has no commits yet`
+					});
+					return;
+				}
+				activeRepoPath = res.sync?.repoPath ?? target;
+				activeSync = res.sync ?? null;
+				gw.applyLiveState?.({
+					doc: res.doc,
+					sync: activeSync,
+					repos: cachedRepos,
+					onAction: handleAction,
+					preserveMode: true,
+					announceText: `loaded ${res.sync?.repoName ?? "repo"}`
+				});
+			} catch (err) {
+				if (mySeq !== loadSeq) return;
+				gw.applyLiveState?.({ announceText: `repo load failed: ${err instanceof Error ? err.message : String(err)}` });
+			}
+		}
+	}
+	if (tauri.event && typeof tauri.event.listen === "function") tauri.event.listen("gitwave://command", (ev) => {
+		const cmd = ev.payload;
+		if (!cmd || typeof cmd.method !== "string") return;
+		if (cmd.method === "loadRepo" || cmd.method === "refresh" || cmd.method === "readFile") handleAction(cmd);
+		else gw.dispatch?.(cmd);
+	});
+	(async () => {
+		try {
+			const boot = await invoke("bootstrap_workspace");
+			cachedRepos = Array.isArray(boot.repos) ? boot.repos : [];
+			if (boot.snapshot && !boot.snapshot.unborn && boot.snapshot.doc) {
+				activeRepoPath = boot.snapshot.sync?.repoPath ?? boot.activeRepo ?? "";
+				activeSync = boot.snapshot.sync ?? null;
+				gw.applyLiveState?.({
+					doc: boot.snapshot.doc,
+					sync: activeSync,
+					repos: cachedRepos,
+					onAction: handleAction,
+					preserveMode: true,
+					agent: {
+						liveConnected: true,
+						visible: true,
+						repo: boot.snapshot.sync?.repoName ?? "",
+						task: "Desktop native bridge active"
+					},
+					announceText: `desktop: ${boot.snapshot.sync?.repoName ?? "ready"} (${cachedRepos.length} repos)`
+				});
+			} else gw.applyLiveState?.({
+				repos: cachedRepos,
+				onAction: handleAction,
+				agent: {
+					liveConnected: true,
+					visible: true,
+					task: "Desktop ready — pick a repository"
+				}
+			});
+		} catch {}
+	})();
+}
 // src/core/split.ts
 var COLOR_ORDER = [
 	1,
@@ -12436,11 +12842,62 @@ function reloadDemo() {
 		announce("could not reload the demo");
 	}
 }
+function showCartridgeBanner(bundle, sourceLabel) {
+	const banner = document.getElementById("cartridgeBanner");
+	if (!banner) return;
+	clear(banner);
+	if (!bundle || !bundle.files.length) {
+		banner.hidden = true;
+		return;
+	}
+	banner.hidden = false;
+	banner.appendChild(el("span", "cartridge-banner-dot"));
+	banner.appendChild(el("span", "cartridge-banner-text", `REBOOTED ${bundle.repoName} · ${bundle.files.length} verified files (CRC ${bundle.crc16}) from ${sourceLabel}`));
+	if (isDesktopRuntime()) {
+		const unpackBtn = document.createElement("button");
+		unpackBtn.type = "button";
+		unpackBtn.className = "op op-xs cartridge-unpack-btn";
+		unpackBtn.textContent = "Unpack to Folder…";
+		unpackBtn.addEventListener("click", () => {
+			unpackBtn.disabled = true;
+			unpackBtn.textContent = "Unpacking…";
+			unpackDesktopCartridgeFiles(bundle.repoName, bundle.files).then((res) => {
+				if (res) {
+					startGesture("clone", { detail: `unpacked ${res.writtenCount} files` });
+					setAgent({
+						activity: "idle",
+						task: `Unpacked ${res.writtenCount} files`
+					});
+					announce(`unpacked ${res.writtenCount} files -> ${res.targetDir}`);
+					banner.hidden = true;
+				} else {
+					unpackBtn.disabled = false;
+					unpackBtn.textContent = "Unpack to Folder…";
+				}
+			}).catch((err) => {
+				announce(`unpack failed: ${err instanceof Error ? err.message : String(err)}`);
+				unpackBtn.disabled = false;
+				unpackBtn.textContent = "Unpack to Folder…";
+			});
+		});
+		banner.appendChild(unpackBtn);
+	}
+	const closeBtn = document.createElement("button");
+	closeBtn.type = "button";
+	closeBtn.className = "op op-xs";
+	closeBtn.textContent = "×";
+	closeBtn.setAttribute("aria-label", "Dismiss cartridge banner");
+	closeBtn.addEventListener("click", () => {
+		banner.hidden = true;
+	});
+	banner.appendChild(closeBtn);
+}
 async function openFile(file) {
 	if (!file) return;
 	try {
 		let text = "";
 		let sourceKind = "json";
+		let unpackedBundle = null;
 		const lower = file.name.toLowerCase();
 		if (lower.endsWith(".wav")) {
 			const riff = parseCartridgeRiff(new Uint8Array(await file.arrayBuffer()));
@@ -12458,6 +12915,11 @@ async function openFile(file) {
 			}
 			text = chunks.GWAV;
 			sourceKind = "png";
+			if (chunks.GWFS) try {
+				unpackedBundle = parseCartridgeFileBundle(await decompressTextPayload(chunks.GWFS));
+			} catch {
+				unpackedBundle = null;
+			}
 		} else text = await file.text();
 		const parsed = parseDoc(JSON.parse(text));
 		if (!parsed.ok) {
@@ -12469,7 +12931,16 @@ async function openFile(file) {
 		installDocument(parsed.doc, view);
 		ctx.seenSnapshotMs = NaN;
 		requestRender();
-		announce(sourceKind === "wav" ? `recalled ${parsed.doc.repo.name} from WAV cartridge` : sourceKind === "png" ? `rebooted ${parsed.doc.repo.name} from Cover Jacket PNG` : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`);
+		if (sourceKind === "png" || sourceKind === "wav") {
+			startGesture("clone", { detail: `${parsed.doc.repo.name} (${sourceKind.toUpperCase()} reboot)` });
+			setAgent({
+				activity: "idle",
+				repo: parsed.doc.repo.name,
+				task: unpackedBundle ? `Rebooted ${parsed.doc.repo.name} (${unpackedBundle.files.length} files ready)` : `Rebooted ${parsed.doc.repo.name} from ${sourceKind.toUpperCase()}`
+			});
+		}
+		showCartridgeBanner(unpackedBundle, file.name);
+		announce(sourceKind === "wav" ? `recalled ${parsed.doc.repo.name} from WAV cartridge` : sourceKind === "png" ? unpackedBundle ? `rebooted ${parsed.doc.repo.name} + ${unpackedBundle.files.length} files from Cover Jacket PNG` : `rebooted ${parsed.doc.repo.name} from Cover Jacket PNG` : `loaded ${parsed.doc.repo.name} — ${parsed.doc.commits.length} commits`);
 	} catch {
 		announce("could not read that file");
 	}
@@ -12619,6 +13090,33 @@ function initControls() {
 		const file = input.files?.[0];
 		openFile(file);
 		input.value = "";
+	});
+	let dragDepth = 0;
+	const veil = $("dropVeil");
+	const isFileDrag = (e) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+	window.addEventListener("dragenter", (e) => {
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		dragDepth += 1;
+		if (veil) veil.hidden = false;
+	});
+	window.addEventListener("dragover", (e) => {
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+	});
+	window.addEventListener("dragleave", (e) => {
+		if (!isFileDrag(e)) return;
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (dragDepth === 0 && veil) veil.hidden = true;
+	});
+	window.addEventListener("drop", (e) => {
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		dragDepth = 0;
+		if (veil) veil.hidden = true;
+		const file = e.dataTransfer?.files?.[0];
+		if (file) openFile(file);
 	});
 	document.addEventListener("click", (event) => {
 		const menu = $("themeMenu");
@@ -13227,315 +13725,6 @@ function installBridge() {
 	const bridge = createBridge();
 	window.gitwave = bridge;
 	return bridge;
-}
-// src/desktop.ts
-/**
-* desktop.ts — zero-network Tauri 2 native desktop bridge adapter.
-*
-* When running inside standalone `gitwave.html` in a regular browser,
-* `window.__TAURI__` is undefined and this module is a clean no-op (zero
-* network calls, zero URLs, 100% offline compliant).
-*
-* When running inside the cross-platform Tauri 2 desktop app (Windows / macOS /
-* Linux), it binds GitWave directly to native Rust IPC commands (`discover_repos`,
-* `load_repo_snapshot`, `read_repo_file`, `pick_workspace_folder`) and listens
-* for live Agent Bridge events emitted by Tauri's built-in local bridge.
-*/
-function getTauri() {
-	if (typeof window === "undefined") return null;
-	const t = window.__TAURI__;
-	return t && t.core && typeof t.core.invoke === "function" ? t : null;
-}
-function isDesktopRuntime() {
-	return getTauri() !== null;
-}
-async function readDesktopRepoBundle(opts = {}) {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	const repoPath = opts.repoPath || ctx.liveSync?.repoPath || "";
-	if (!repoPath) return null;
-	return tauri.core.invoke("read_repo_bundle_files", {
-		repoPath,
-		pathFilter: opts.pathFilter || null,
-		maxFiles: opts.maxFiles ?? 32,
-		maxTotalBytes: opts.maxTotalBytes ?? 163840
-	});
-}
-function bytesToBase64(bytes) {
-	const chunkSize = 32768;
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += chunkSize) {
-		const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
-		binary += String.fromCharCode(...sub);
-	}
-	return btoa(binary);
-}
-async function saveDesktopWavFile(defaultName, wavBytes) {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	const dataBase64 = bytesToBase64(wavBytes);
-	return tauri.core.invoke("save_wav_file", {
-		defaultName,
-		dataBase64
-	});
-}
-async function saveDesktopPngFile(defaultName, pngBytes) {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	const dataBase64 = bytesToBase64(pngBytes);
-	return tauri.core.invoke("save_png_file", {
-		defaultName,
-		dataBase64
-	});
-}
-async function getDesktopDefaultExportDir() {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	return tauri.core.invoke("get_default_export_dir");
-}
-async function pickDesktopExportDir() {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	return tauri.core.invoke("pick_workspace_folder");
-}
-async function writeDesktopExportFile(dirPath, filename, bytes) {
-	const tauri = getTauri();
-	if (!tauri?.core) return null;
-	const dataBase64 = bytesToBase64(bytes);
-	return tauri.core.invoke("write_export_file", {
-		dirPath,
-		filename,
-		dataBase64
-	});
-}
-async function openDesktopExportFolder(dirPath) {
-	const tauri = getTauri();
-	if (!tauri?.core || !dirPath) return;
-	await tauri.core.invoke("open_export_folder", { dirPath });
-}
-function initDesktopBridge() {
-	const tauri = getTauri();
-	if (!tauri || !tauri.core) return;
-	const invoke = tauri.core.invoke;
-	const gw = window.gitwave;
-	if (!gw) return;
-	let loadSeq = 0;
-	let activeRepoPath = "";
-	let cachedRepos = [];
-	let activeSync = null;
-	async function handleAction(action) {
-		if (!action || typeof action.method !== "string") return;
-		const params = action.params ?? {};
-		if (action.method === "readFile") {
-			const relPath = typeof params.path === "string" ? params.path : "";
-			try {
-				const file = await invoke("read_repo_file", {
-					repoPath: activeRepoPath,
-					relPath
-				});
-				gw.setFilePreview?.(file);
-			} catch (err) {
-				gw.setFilePreview?.({
-					path: relPath,
-					error: err instanceof Error ? err.message : String(err)
-				});
-			}
-			return;
-		}
-		if (action.method === "pickFolder") {
-			try {
-				const picked = await invoke("pick_workspace_folder");
-				if (!picked) return;
-				const repos = await invoke("discover_repos", { rootPath: picked });
-				cachedRepos = Array.isArray(repos) ? repos : [];
-				const firstReal = cachedRepos.find((r) => r.repoPath && !r.unborn);
-				if (firstReal?.repoPath) await handleAction({
-					method: "loadRepo",
-					params: { path: firstReal.repoPath }
-				});
-				else gw.applyLiveState?.({
-					repos: cachedRepos,
-					onAction: handleAction,
-					announceText: `mounted ${picked} (${cachedRepos.length} repos)`
-				});
-			} catch (err) {
-				gw.applyLiveState?.({ announceText: `could not open folder: ${err instanceof Error ? err.message : String(err)}` });
-			}
-			return;
-		}
-		if (action.method === "openExternal") {
-			const url = typeof params.url === "string" ? params.url : "";
-			if (!url) return;
-			try {
-				await invoke("open_external_url", { url });
-			} catch (err) {
-				ctx.syncPanel.lastOk = false;
-				ctx.syncPanel.lastMessage = err instanceof Error ? err.message : String(err);
-				requestRender();
-			}
-			return;
-		}
-		if (action.method === "getPagesStatus") {
-			const target = activeRepoPath;
-			if (!target) return;
-			ctx.livePages = {
-				repoPath: target,
-				loading: true
-			};
-			requestRender();
-			try {
-				const res = await invoke("get_pages_status", { repoPath: target });
-				if (target !== activeRepoPath) return;
-				ctx.livePages = {
-					...res,
-					repoPath: target,
-					loading: false
-				};
-				requestRender();
-			} catch (err) {
-				if (target !== activeRepoPath) return;
-				ctx.livePages = {
-					repoPath: target,
-					loading: false,
-					available: false,
-					reason: "error",
-					error: err instanceof Error ? err.message : String(err)
-				};
-				requestRender();
-			}
-			return;
-		}
-		if (action.method === "syncAction") {
-			const target = activeRepoPath;
-			if (!target || ctx.syncPanel.busy) return;
-			const mode = typeof params.mode === "string" ? params.mode : "fetch";
-			const message = typeof params.message === "string" ? params.message : null;
-			const repoName = ctx.liveSync?.repoName ?? "repo";
-			ctx.syncPanel.busy = true;
-			ctx.syncPanel.lastOk = null;
-			ctx.syncPanel.lastMessage = mode === "commit-push" ? "Staging, committing & pushing…" : mode === "push" ? "Pushing to origin…" : mode === "pull" ? "Pulling from origin…" : "Fetching origin…";
-			ctx.syncPanel.lastRepoPath = target;
-			setAgent({
-				activity: mode === "push" || mode === "commit-push" ? "pushing" : "syncing",
-				task: `${mode} ${repoName}`
-			});
-			requestRender();
-			try {
-				const res = await invoke("git_sync_action", {
-					repoPath: target,
-					mode,
-					message
-				});
-				const gestureId = normalizeGestureId(res.gesture ?? null);
-				if (gestureId) startGesture(gestureId, { detail: res.message || `${repoName} (${res.branch ?? ""})` });
-				ctx.syncPanel.busy = false;
-				ctx.syncPanel.lastOk = Boolean(res.ok);
-				ctx.syncPanel.lastMessage = res.message ?? (res.ok ? "Synced" : "Sync failed");
-				ctx.syncPanel.lastRepoPath = target;
-				setAgent({
-					activity: "idle",
-					task: ctx.syncPanel.lastMessage
-				});
-				try {
-					const repos = await invoke("discover_repos", {});
-					if (Array.isArray(repos)) cachedRepos = repos;
-				} catch {}
-				await handleAction({ method: "refresh" });
-				if (res.pushed && target === activeRepoPath) handleAction({ method: "getPagesStatus" });
-			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				ctx.syncPanel.busy = false;
-				ctx.syncPanel.lastOk = false;
-				ctx.syncPanel.lastMessage = msg;
-				ctx.syncPanel.lastRepoPath = target;
-				startGesture("conflict", { detail: msg });
-				setAgent({
-					activity: "idle",
-					task: "Sync error"
-				});
-				requestRender();
-			}
-			return;
-		}
-		if (action.method === "loadRepo" || action.method === "refresh") {
-			const mySeq = ++loadSeq;
-			const target = action.method === "loadRepo" && typeof params.path === "string" ? params.path : activeRepoPath;
-			if (!target) return;
-			if (action.method === "loadRepo" && target !== activeRepoPath) {
-				ctx.livePages = null;
-				if (ctx.syncPanel.lastRepoPath !== target) {
-					ctx.syncPanel.lastOk = null;
-					ctx.syncPanel.lastMessage = "";
-				}
-			}
-			try {
-				const res = await invoke("load_repo_snapshot", {
-					repoPath: target,
-					force: action.method === "refresh"
-				});
-				if (mySeq !== loadSeq) return;
-				if (res.unborn || !res.doc) {
-					gw.applyLiveState?.({
-						repos: cachedRepos,
-						onAction: handleAction,
-						announceText: `${res.sync?.repoName ?? "repo"} has no commits yet`
-					});
-					return;
-				}
-				activeRepoPath = res.sync?.repoPath ?? target;
-				activeSync = res.sync ?? null;
-				gw.applyLiveState?.({
-					doc: res.doc,
-					sync: activeSync,
-					repos: cachedRepos,
-					onAction: handleAction,
-					preserveMode: true,
-					announceText: `loaded ${res.sync?.repoName ?? "repo"}`
-				});
-			} catch (err) {
-				if (mySeq !== loadSeq) return;
-				gw.applyLiveState?.({ announceText: `repo load failed: ${err instanceof Error ? err.message : String(err)}` });
-			}
-		}
-	}
-	if (tauri.event && typeof tauri.event.listen === "function") tauri.event.listen("gitwave://command", (ev) => {
-		const cmd = ev.payload;
-		if (!cmd || typeof cmd.method !== "string") return;
-		if (cmd.method === "loadRepo" || cmd.method === "refresh" || cmd.method === "readFile") handleAction(cmd);
-		else gw.dispatch?.(cmd);
-	});
-	(async () => {
-		try {
-			const boot = await invoke("bootstrap_workspace");
-			cachedRepos = Array.isArray(boot.repos) ? boot.repos : [];
-			if (boot.snapshot && !boot.snapshot.unborn && boot.snapshot.doc) {
-				activeRepoPath = boot.snapshot.sync?.repoPath ?? boot.activeRepo ?? "";
-				activeSync = boot.snapshot.sync ?? null;
-				gw.applyLiveState?.({
-					doc: boot.snapshot.doc,
-					sync: activeSync,
-					repos: cachedRepos,
-					onAction: handleAction,
-					preserveMode: true,
-					agent: {
-						liveConnected: true,
-						visible: true,
-						repo: boot.snapshot.sync?.repoName ?? "",
-						task: "Desktop native bridge active"
-					},
-					announceText: `desktop: ${boot.snapshot.sync?.repoName ?? "ready"} (${cachedRepos.length} repos)`
-				});
-			} else gw.applyLiveState?.({
-				repos: cachedRepos,
-				onAction: handleAction,
-				agent: {
-					liveConnected: true,
-					visible: true,
-					task: "Desktop ready — pick a repository"
-				}
-			});
-		} catch {}
-	})();
 }
 // src/state/autosave.ts
 /**
@@ -16312,18 +16501,27 @@ function withAlpha(hex, alpha) {
 /**
 * Draw the repository's real 3D isometric wavetable topography into the jacket artwork frame.
 */
-function drawWavetableArt(g, pal, x, y, w, h) {
+function drawWavetableArt(g, pal, x, y, w, h, backdropImg = null) {
 	const slices = ctx.depthSlices && ctx.depthSlices.length ? ctx.depthSlices : ctx.slots && ctx.slots.length ? [{ slots: ctx.slots }] : [];
 	g.save();
 	g.beginPath();
 	g.roundRect(x, y, w, h, 14);
 	g.clip();
-	const rad = g.createRadialGradient(x + w * .5, y + h * .52, 18, x + w * .5, y + h * .52, w * .62);
-	rad.addColorStop(0, withAlpha(pal.ok, .16));
-	rad.addColorStop(.55, withAlpha(pal.panel, .92));
-	rad.addColorStop(1, pal.bg);
-	g.fillStyle = rad;
-	g.fillRect(x, y, w, h);
+	if (backdropImg && backdropImg.width > 0 && backdropImg.height > 0) {
+		const scale = Math.max(w / backdropImg.width, h / backdropImg.height);
+		const dw = backdropImg.width * scale;
+		const dh = backdropImg.height * scale;
+		g.drawImage(backdropImg, x + (w - dw) * .5, y + (h - dh) * .5, dw, dh);
+		g.fillStyle = withAlpha(pal.bg, .52);
+		g.fillRect(x, y, w, h);
+	} else {
+		const rad = g.createRadialGradient(x + w * .5, y + h * .52, 18, x + w * .5, y + h * .52, w * .62);
+		rad.addColorStop(0, withAlpha(pal.ok, .16));
+		rad.addColorStop(.55, withAlpha(pal.panel, .92));
+		rad.addColorStop(1, pal.bg);
+		g.fillStyle = rad;
+		g.fillRect(x, y, w, h);
+	}
 	g.strokeStyle = withAlpha(pal.line, .45);
 	g.lineWidth = 1;
 	const gridCols = 8;
@@ -16420,7 +16618,7 @@ function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
 * Render the complete 1024x1024 Cover Art Jacket onto the supplied canvas.
 */
 function renderCoverJacketToCanvas(canvas, info) {
-	const { repoName = "GitWave", branch = "main", headSha = "", snapshotAt = "", preset, pages = [], fileCount = 0 } = info;
+	const { repoName = "GitWave", branch = "main", headSha = "", snapshotAt = "", preset, pages = [], fileCount = 0, backdropImg = null, embedFiles = true } = info;
 	const pal = ctx.palette;
 	if (!pal) return;
 	const S = canvas.width;
@@ -16450,7 +16648,7 @@ function renderCoverJacketToCanvas(canvas, info) {
 	g.moveTo(52, 82);
 	g.lineTo(972, 82);
 	g.stroke();
-	drawWavetableArt(g, pal, 52, 102, 920, 420);
+	drawWavetableArt(g, pal, 52, 102, 920, 420, backdropImg);
 	g.textAlign = "left";
 	g.fillStyle = pal.text;
 	g.font = "700 44px system-ui, -apple-system, \"Segoe UI\", sans-serif";
@@ -16515,14 +16713,16 @@ function renderCoverJacketToCanvas(canvas, info) {
 	g.textAlign = "left";
 	g.fillStyle = pal.dimmer;
 	g.font = "500 12px ui-monospace, \"Cascadia Mono\", Consolas, monospace";
-	g.fillText("L2 OPTICAL HEADER (ST/CRC16) · EMBEDDED PNG CHUNKS: GWAV + AQLX", 52, 970);
+	const chunkTag = embedFiles && fileCount > 0 ? `L2 OPTICAL (ST/CRC16) · EMBEDDED: GWAV + AQLX + GWFS (${fileCount} FILES)` : "L2 OPTICAL HEADER (ST/CRC16) · EMBEDDED PNG CHUNKS: GWAV + AQLX";
+	g.fillText(chunkTag, 52, 970);
 	g.textAlign = "right";
 	g.fillText("NON-EXECUTABLE · AIR-GAP READY", 972, 970);
 	g.restore();
 }
 /**
 * Render the 1024x1024 Cover Jacket and return lossless PNG bytes with embedded
-* `GWAV` (full .gitwave snapshot) and `AQLX` (tracklist index) tEXt chunks.
+* `GWAV` (full .gitwave snapshot), `AQLX` (tracklist index), and compressed
+* `GWFS` (source file bundle for 1-click offline repo replication).
 */
 async function buildCoverJacketPngBytes(info) {
 	const canvas = document.createElement("canvas");
@@ -16545,6 +16745,15 @@ async function buildCoverJacketPngBytes(info) {
 		tracks
 	}) };
 	if (info.embedRecall !== false && ctx.doc) chunks.GWAV = JSON.stringify(ctx.doc);
+	if (info.embedFiles !== false && Array.isArray(info.files) && info.files.length) {
+		const bundle = encodeCartridgeFileBundle({
+			repoName: info.repoName,
+			branch: info.branch,
+			headSha: info.headSha,
+			files: info.files
+		});
+		chunks.GWFS = await compressTextPayload(JSON.stringify(bundle));
+	}
 	return injectPngTextChunks(rawBytes, chunks);
 }
 // src/ui/cartridge.js
@@ -16567,6 +16776,8 @@ var scope = "repo";
 var scopeTouched = false;
 var previewTab = "frames";
 var previewZoom1to1 = false;
+var coverBackdropImg = null;
+var coverBackdropName = "";
 var outputDir = "";
 var outputDirLoaded = false;
 var includePreamble = true;
@@ -16988,7 +17199,10 @@ async function exportCoverJacket() {
 			preset,
 			pages,
 			fileCount: cachedFiles.length,
-			embedRecall
+			files: cachedFiles,
+			backdropImg: coverBackdropImg,
+			embedRecall,
+			embedFiles: embedRecall
 		});
 		const defaultName = `${slugName(meta.repoName)}-cover.png`;
 		let savedFullPath = defaultName;
@@ -17013,7 +17227,7 @@ async function exportCoverJacket() {
 			}
 		} else downloadBlob(defaultName, pngBytes, "image/png");
 		const kb = (pngBytes.length / 1024).toFixed(0);
-		bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX embedded)`;
+		bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX + ${cachedFiles.length} files embedded)`;
 		startGesture("commit", { detail: `${defaultName} (offline jacket)` });
 		setAgent({
 			activity: "idle",
@@ -17337,10 +17551,52 @@ function renderCartridgeModal() {
 			snapshotAt: meta.snapshotAt,
 			preset,
 			pages,
-			fileCount: cachedFiles.length
+			fileCount: cachedFiles.length,
+			backdropImg: coverBackdropImg,
+			embedFiles: embedRecall
 		});
 		coverWrap.appendChild(coverCanvas);
-		const coverNote = el("div", "wav-cover-note", "1024×1024 lossless PNG · Embeds GWAV instant reboot + AQLX tracklist + AllWave L2 optical strip. Drop into GitWave's open button anytime to reboot offline.");
+		const artRow = el("div", "wav-cover-art-row");
+		const artInput = document.createElement("input");
+		artInput.type = "file";
+		artInput.accept = "image/*";
+		artInput.hidden = true;
+		artInput.addEventListener("change", () => {
+			const f = artInput.files?.[0];
+			if (!f) return;
+			const url = URL.createObjectURL(f);
+			const img = new Image();
+			img.onload = () => {
+				URL.revokeObjectURL(url);
+				coverBackdropImg = img;
+				coverBackdropName = f.name;
+				renderCartridgeModal();
+			};
+			img.onerror = () => URL.revokeObjectURL(url);
+			img.src = url;
+		});
+		const artBtn = document.createElement("button");
+		artBtn.type = "button";
+		artBtn.className = "op op-xs";
+		artBtn.textContent = coverBackdropName ? `Art: ${coverBackdropName}` : "Custom artwork…";
+		artBtn.title = "Blend a custom image behind the 3D wavetable centerpiece";
+		artBtn.addEventListener("click", () => artInput.click());
+		artRow.appendChild(artInput);
+		artRow.appendChild(artBtn);
+		if (coverBackdropImg) {
+			const clearArt = document.createElement("button");
+			clearArt.type = "button";
+			clearArt.className = "op op-xs";
+			clearArt.textContent = "Clear art";
+			clearArt.addEventListener("click", () => {
+				coverBackdropImg = null;
+				coverBackdropName = "";
+				renderCartridgeModal();
+			});
+			artRow.appendChild(clearArt);
+		}
+		coverWrap.appendChild(artRow);
+		const coverNote = el("div", "wav-cover-note", `1024×1024 lossless PNG · Embeds GWAV reboot + AQLX tracklist + GWFS (${cachedFiles.length} compressed source files) + AllWave L2 optical strip. Drag onto GitWave anytime to reboot & replicate offline.`);
 		coverWrap.appendChild(coverNote);
 		previewSec.appendChild(coverWrap);
 	}
@@ -23110,6 +23366,88 @@ select:focus {
   opacity: 0.45;
   cursor: default;
 }
+
+.wav-cover-art-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cartridge-banner {
+  position: fixed;
+  left: 50%;
+  top: 56px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--panel-hi);
+  border: 1px solid color-mix(in srgb, var(--ok) 60%, var(--line-hi));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  z-index: 80;
+  max-width: calc(100vw - 32px);
+}
+
+.cartridge-banner[hidden] {
+  display: none;
+}
+
+.cartridge-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+  flex: 0 0 auto;
+}
+
+.cartridge-banner-text {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cartridge-unpack-btn {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
+  background: color-mix(in srgb, var(--ok) 16%, var(--panel));
+  white-space: nowrap;
+}
+
+.drop-veil {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 95;
+  pointer-events: none;
+}
+
+.drop-veil[hidden] {
+  display: none;
+}
+
+.drop-veil-card {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ok);
+  padding: 18px 28px;
+  border-radius: 12px;
+  background: var(--panel-hi);
+  border: 2px dashed color-mix(in srgb, var(--ok) 75%, var(--line));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.7);
+}
 /*$vite$:1*/</style>
 </head>
 <body>
@@ -23381,6 +23719,10 @@ select:focus {
 <aside class="tour-card" id="tourCard" hidden aria-label="Welcome walkthrough"></aside>
 <aside class="agent-pod" id="agentPod" hidden aria-label="Floating agent oscillator"></aside>
 <aside class="wav-modal" id="wavModal" hidden role="dialog" aria-label="Bounce to AllWave WAV Cartridge"></aside>
+<div class="cartridge-banner" id="cartridgeBanner" hidden role="status" aria-live="polite"></div>
+<div class="drop-veil" id="dropVeil" hidden aria-hidden="true">
+  <div class="drop-veil-card">DROP CARTRIDGE (.png · .wav · .gitwave) TO REBOOT</div>
+</div>
 
 <aside class="help-panel" id="helpPanel" hidden aria-label="Help">
   <button class="op op-xs help-close" id="helpClose" type="button" aria-label="Close help">×</button>
