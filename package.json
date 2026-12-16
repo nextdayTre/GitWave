@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node tools/build-artifact.mjs",
+    "build:pages": "node tools/build-pages.mjs",
     "typecheck": "tsc -p tsconfig.core.json --noEmit",
     "test": "node --test --test-isolation=none --test-concurrency=1 tests/model.test.ts tests/slots.test.ts tests/refs.test.ts tests/theme.test.ts tests/view.test.ts tests/share.test.ts tests/signature.test.ts tests/search.test.ts tests/depth.test.ts tests/split.test.ts tests/wavetable.test.ts tests/agent.test.ts tests/tools.test.ts tests/tour.test.ts tests/gesture.test.ts tests/cartridge.test.ts tests/fixture.test.ts",
     "demo": "node tools/make-demo.mjs",

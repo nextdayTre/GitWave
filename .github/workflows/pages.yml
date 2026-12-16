@@ -40,14 +40,7 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Assemble static site
-        run: |
-          mkdir -p _site/examples
-          cp gitwave.html _site/index.html
-          cp gitwave.html _site/gitwave.html
-          cp examples/demo.gitwave.json _site/examples/demo.gitwave.json
-          cp llms.txt _site/llms.txt
-          cp -r docs _site/docs
-          touch _site/.nojekyll
+        run: npm run build:pages
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
