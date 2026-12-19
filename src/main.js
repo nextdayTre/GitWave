@@ -53,6 +53,7 @@ import { initControls, syncControls, syncStageKnobsLive } from "./ui/controls.js
 import { drawBrowserFrames, renderBrowserGrid, renderTree } from "./ui/browser.js";
 import { renderDiffView } from "./ui/diff.js";
 import { initSyncPopover, renderSyncPopover } from "./ui/sync.js";
+import { initServerPopover, renderServerPopover } from "./ui/server.js";
 import { initCartridgeModal, syncCartridgeDeck } from "./ui/cartridge.js";
 import {
   initAgentPod,
@@ -472,6 +473,7 @@ function renderAll() {
 
   if (ctx.treeOpen) renderTree();
   renderSyncPopover();
+  renderServerPopover();
   syncCartridgeDeck();
 
   const expanded = mode === "depth";
@@ -584,6 +586,7 @@ try {
   initHelp();
   initControls();
   initSyncPopover();
+  initServerPopover();
   initCartridgeModal();
   initAgentPod();
   initKeyboard();

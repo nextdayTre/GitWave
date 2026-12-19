@@ -154,6 +154,9 @@ export function initSyncPopover() {
   btn.addEventListener("click", (event) => {
     event.stopPropagation();
     if (!isDesktopRuntime() || !ctx.liveSync) return;
+    if (!ctx.syncPanel.open && ctx.serverPanel.open) {
+      ctx.serverPanel.open = false;
+    }
     ctx.syncPanel.open = !ctx.syncPanel.open;
     if (ctx.syncPanel.open) {
       const repoPath = ctx.liveSync.repoPath;

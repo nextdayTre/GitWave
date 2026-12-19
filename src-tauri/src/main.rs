@@ -2,17 +2,19 @@
 
 mod agent_bridge;
 mod git_engine;
+mod server_runner;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct DesktopState {
     root_path: Mutex<PathBuf>,
     cache: Mutex<HashMap<String, (String, Value)>>,
+    servers: server_runner::ServerManager,
 }
 
 #[tauri::command]
@@ -96,6 +98,36 @@ async fn get_pages_status(repo_path: String) -> Result<Value, String> {
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     git_engine::open_external_url(&url)
+}
+
+#[tauri::command]
+fn list_server_targets(repo_path: String, state: State<'_, DesktopState>) -> Result<Vec<Value>, String> {
+    state.servers.list_targets(&PathBuf::from(repo_path))
+}
+
+#[tauri::command]
+fn start_repo_server(
+    repo_path: String,
+    target_id: String,
+    extra_args: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<Value, String> {
+    state
+        .servers
+        .start(&PathBuf::from(repo_path), &target_id, extra_args.as_deref())
+}
+
+#[tauri::command]
+fn stop_repo_server(
+    repo_path: String,
+    state: State<'_, DesktopState>,
+) -> Result<Option<Value>, String> {
+    state.servers.stop(&PathBuf::from(repo_path))
+}
+
+#[tauri::command]
+fn get_repo_server_statuses(state: State<'_, DesktopState>) -> Vec<Value> {
+    state.servers.list_statuses()
 }
 
 #[tauri::command]
@@ -269,11 +301,12 @@ fn bootstrap_workspace(state: State<'_, DesktopState>) -> Result<Value, String> 
 
 fn main() {
     let initial_root = git_engine::default_workspace_root();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(DesktopState {
             root_path: Mutex::new(initial_root),
             cache: Mutex::new(HashMap::new()),
+            servers: server_runner::ServerManager::new(),
         })
         .setup(|app| {
             agent_bridge::spawn_agent_bridge(app.handle().clone());
@@ -288,6 +321,10 @@ fn main() {
             git_sync_action,
             get_pages_status,
             open_external_url,
+            list_server_targets,
+            start_repo_server,
+            stop_repo_server,
+            get_repo_server_statuses,
             read_repo_bundle_files,
             save_wav_file,
             save_png_file,
@@ -296,6 +333,13 @@ fn main() {
             open_export_folder,
             unpack_cartridge_files
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running GitWave Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building GitWave Desktop");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            let state = app_handle.state::<DesktopState>();
+            state.servers.stop_all();
+        }
+    });
 }

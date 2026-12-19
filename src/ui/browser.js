@@ -302,6 +302,10 @@ function treeSignature() {
     (ctx.liveSync?.workingTree?.files ?? []).slice(0, 6).map((f) => `${f.code}:${f.path}`),
     (ctx.liveSync?.branches ?? []).map((b) => `${b.name}:${b.ahead}:${b.behind}:${b.localOnly}`),
     (ctx.liveRepos ?? []).map((r) => `${r.repoPath}:${r.syncState}:${r.summary?.dirtyCount ?? 0}`),
+    Object.values(ctx.serverStatuses ?? {})
+      .filter((s) => s && (s.status === "running" || s.status === "starting"))
+      .map((s) => `${s.repoPath}:${s.status}:${s.port ?? ""}`)
+      .sort(),
   ]);
 }
 
@@ -426,6 +430,19 @@ export function renderTree(force = false) {
         );
         btn.appendChild(led);
         btn.appendChild(el("span", "tree-item-name", repo.repoName));
+        const srv = ctx.serverStatuses?.[String(repo.repoPath || "").toLowerCase()];
+        if (srv && (srv.status === "running" || srv.status === "starting")) {
+          const srvLabel = srv.port ? `:${srv.port}` : "srv";
+          const srvBadge = el(
+            "span",
+            srv.status === "running" ? "tree-srv-pill is-live" : "tree-srv-pill is-starting",
+            srvLabel
+          );
+          srvBadge.title = srv.url
+            ? `Server ${srv.status}: ${srv.url}`
+            : `Server ${srv.status}: ${srv.command || srv.label}`;
+          btn.appendChild(srvBadge);
+        }
         const tagText = isLoading
           ? "…"
           : repo.unborn

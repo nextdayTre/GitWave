@@ -99,10 +99,16 @@
           <span class="sync-btn-dot" aria-hidden="true"></span>
           <span>sync</span>
         </button>
+        <button class="op op-xs op-srv" id="treeServerBtn" type="button" hidden aria-expanded="false"
+                aria-controls="serverPopover" title="Local Server — start, stop, or open this repo's Node.js server">
+          <span class="srv-btn-dot" aria-hidden="true"></span>
+          <span>srv</span>
+        </button>
         <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
       </div>
     </div>
     <div class="sync-popover" id="syncPopover" role="dialog" aria-label="Quick Git Sync and GitHub Pages" hidden></div>
+    <div class="sync-popover srv-popover" id="serverPopover" role="dialog" aria-label="Local Node Server Launcher" hidden></div>
     <div class="tree-body" id="gitTreeBody"></div>
   </aside>
 

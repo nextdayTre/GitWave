@@ -5237,6 +5237,16 @@ var ctx = {
 		lastMessage: "",
 		lastRepoPath: ""
 	},
+	serverTargets: [],
+	serverStatuses: {},
+	serverPanel: {
+		open: false,
+		busy: false,
+		loading: false,
+		repoPath: "",
+		selectedTargetId: "",
+		lastError: ""
+	},
 	liveRepos: [],
 	loadingRepo: null,
 	onLiveAction: null,
@@ -11070,6 +11080,62 @@ function initDesktopBridge() {
 	let activeRepoPath = "";
 	let cachedRepos = [];
 	let activeSync = null;
+	let serverPollTimer = 0;
+	function toRepoKey(p) {
+		return String(p || "").toLowerCase();
+	}
+	function hasLiveServer() {
+		return Object.values(ctx.serverStatuses ?? {}).some((s) => s && (s.status === "running" || s.status === "starting"));
+	}
+	function syncServerPollLoop() {
+		const shouldPoll = ctx.serverPanel.open || hasLiveServer();
+		if (shouldPoll && !serverPollTimer) serverPollTimer = setInterval(() => {
+			if (!ctx.serverPanel.open && !hasLiveServer()) {
+				clearInterval(serverPollTimer);
+				serverPollTimer = 0;
+				return;
+			}
+			pollServerStatuses();
+		}, 750);
+		else if (!shouldPoll && serverPollTimer) {
+			clearInterval(serverPollTimer);
+			serverPollTimer = 0;
+		}
+	}
+	async function pollServerStatuses() {
+		try {
+			const list = await invoke("get_repo_server_statuses");
+			const next = {};
+			if (Array.isArray(list)) for (const item of list) {
+				const rp = typeof item.repoPath === "string" ? item.repoPath : "";
+				if (rp) next[toRepoKey(rp)] = item;
+			}
+			ctx.serverStatuses = next;
+			syncServerPollLoop();
+			requestRender();
+		} catch {}
+	}
+	async function loadServerTargetsFor(target) {
+		if (!target) return;
+		ctx.serverPanel.loading = true;
+		ctx.serverPanel.repoPath = target;
+		requestRender();
+		try {
+			const targets = await invoke("list_server_targets", { repoPath: target });
+			if (target !== activeRepoPath) return;
+			ctx.serverTargets = Array.isArray(targets) ? targets : [];
+			const curId = ctx.serverPanel.selectedTargetId;
+			if (!curId || !ctx.serverTargets.some((t) => t.id === curId)) ctx.serverPanel.selectedTargetId = ctx.serverTargets[0]?.id ?? "";
+			ctx.serverPanel.loading = false;
+			requestRender();
+		} catch (err) {
+			if (target !== activeRepoPath) return;
+			ctx.serverTargets = [];
+			ctx.serverPanel.loading = false;
+			ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+			requestRender();
+		}
+	}
 	async function handleAction(action) {
 		if (!action || typeof action.method !== "string") return;
 		const params = action.params ?? {};
@@ -11107,6 +11173,68 @@ function initDesktopBridge() {
 				});
 			} catch (err) {
 				gw.applyLiveState?.({ announceText: `could not open folder: ${err instanceof Error ? err.message : String(err)}` });
+			}
+			return;
+		}
+		if (action.method === "listServerTargets") {
+			await loadServerTargetsFor(activeRepoPath);
+			syncServerPollLoop();
+			return;
+		}
+		if (action.method === "pollServerStatuses") {
+			await pollServerStatuses();
+			return;
+		}
+		if (action.method === "startServer" || action.method === "restartServer") {
+			const target = activeRepoPath;
+			if (!target || ctx.serverPanel.busy) return;
+			const targetId = typeof params.targetId === "string" ? params.targetId : "";
+			const extraArgs = typeof params.extraArgs === "string" ? params.extraArgs : "";
+			if (!targetId) return;
+			ctx.serverPanel.busy = true;
+			ctx.serverPanel.lastError = "";
+			requestRender();
+			try {
+				const res = await invoke("start_repo_server", {
+					repoPath: target,
+					targetId,
+					extraArgs
+				});
+				const rp = typeof res.repoPath === "string" ? res.repoPath : target;
+				ctx.serverStatuses = {
+					...ctx.serverStatuses,
+					[toRepoKey(rp)]: res
+				};
+				ctx.serverPanel.busy = false;
+				syncServerPollLoop();
+				requestRender();
+			} catch (err) {
+				ctx.serverPanel.busy = false;
+				ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+				syncServerPollLoop();
+				requestRender();
+			}
+			return;
+		}
+		if (action.method === "stopServer") {
+			const target = activeRepoPath;
+			if (!target || ctx.serverPanel.busy) return;
+			ctx.serverPanel.busy = true;
+			ctx.serverPanel.lastError = "";
+			requestRender();
+			try {
+				const res = await invoke("stop_repo_server", { repoPath: target });
+				if (res && typeof res.repoPath === "string") ctx.serverStatuses = {
+					...ctx.serverStatuses,
+					[toRepoKey(res.repoPath)]: res
+				};
+				ctx.serverPanel.busy = false;
+				syncServerPollLoop();
+				requestRender();
+			} catch (err) {
+				ctx.serverPanel.busy = false;
+				ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+				requestRender();
 			}
 			return;
 		}
@@ -11210,6 +11338,9 @@ function initDesktopBridge() {
 			if (!target) return;
 			if (action.method === "loadRepo" && target !== activeRepoPath) {
 				ctx.livePages = null;
+				ctx.serverTargets = [];
+				ctx.serverPanel.selectedTargetId = "";
+				ctx.serverPanel.lastError = "";
 				if (ctx.syncPanel.lastRepoPath !== target) {
 					ctx.syncPanel.lastOk = null;
 					ctx.syncPanel.lastMessage = "";
@@ -11239,6 +11370,10 @@ function initDesktopBridge() {
 					preserveMode: true,
 					announceText: `loaded ${res.sync?.repoName ?? "repo"}`
 				});
+				if (action.method === "loadRepo") {
+					loadServerTargetsFor(activeRepoPath);
+					pollServerStatuses();
+				}
 			} catch (err) {
 				if (mySeq !== loadSeq) return;
 				gw.applyLiveState?.({ announceText: `repo load failed: ${err instanceof Error ? err.message : String(err)}` });
@@ -11272,6 +11407,8 @@ function initDesktopBridge() {
 					},
 					announceText: `desktop: ${boot.snapshot.sync?.repoName ?? "ready"} (${cachedRepos.length} repos)`
 				});
+				loadServerTargetsFor(activeRepoPath);
+				pollServerStatuses();
 			} else gw.applyLiveState?.({
 				repos: cachedRepos,
 				onAction: handleAction,
@@ -14385,7 +14522,8 @@ function treeSignature() {
 		ctx.liveSync?.workingTree?.dirtyCount ?? -1,
 		(ctx.liveSync?.workingTree?.files ?? []).slice(0, 6).map((f) => `${f.code}:${f.path}`),
 		(ctx.liveSync?.branches ?? []).map((b) => `${b.name}:${b.ahead}:${b.behind}:${b.localOnly}`),
-		(ctx.liveRepos ?? []).map((r) => `${r.repoPath}:${r.syncState}:${r.summary?.dirtyCount ?? 0}`)
+		(ctx.liveRepos ?? []).map((r) => `${r.repoPath}:${r.syncState}:${r.summary?.dirtyCount ?? 0}`),
+		Object.values(ctx.serverStatuses ?? {}).filter((s) => s && (s.status === "running" || s.status === "starting")).map((s) => `${s.repoPath}:${s.status}:${s.port ?? ""}`).sort()
 	]);
 }
 /** Render the Kilohearts-style collapsible Git Tree sidebar. */
@@ -14481,6 +14619,13 @@ function renderTree(force = false) {
 				const led = el("span", repo.unborn ? "tree-repo-led is-muted" : repo.syncState === "conflict" ? "tree-repo-led is-risk" : repo.syncState === "synced" ? "tree-repo-led is-ok" : "tree-repo-led is-warn");
 				btn.appendChild(led);
 				btn.appendChild(el("span", "tree-item-name", repo.repoName));
+				const srv = ctx.serverStatuses?.[String(repo.repoPath || "").toLowerCase()];
+				if (srv && (srv.status === "running" || srv.status === "starting")) {
+					const srvLabel = srv.port ? `:${srv.port}` : "srv";
+					const srvBadge = el("span", srv.status === "running" ? "tree-srv-pill is-live" : "tree-srv-pill is-starting", srvLabel);
+					srvBadge.title = srv.url ? `Server ${srv.status}: ${srv.url}` : `Server ${srv.status}: ${srv.command || srv.label}`;
+					btn.appendChild(srvBadge);
+				}
 				const tagText = isLoading ? "…" : repo.unborn ? "empty" : repo.summary?.dirtyCount > 0 ? `${repo.summary.dirtyCount}d` : repo.summary?.totalAhead > 0 ? `↑${repo.summary.totalAhead}` : repo.summary?.totalBehind > 0 ? `↓${repo.summary.totalBehind}` : repo.syncState === "synced" ? "ok" : repo.syncState;
 				btn.appendChild(el("span", repo.unborn ? "tree-sync-pill" : repo.syncState === "synced" ? "tree-sync-pill is-ok" : "tree-sync-pill is-warn", tagText));
 				btn.addEventListener("click", () => {
@@ -16125,7 +16270,7 @@ function initHelp() {
 * and triggered only on user click, feeding real results back into the 3D
 * Stage Gestures and Floating Agent Oscillator.
 */
-var lastPopoverSig = "";
+var lastPopoverSig$1 = "";
 var draftMessages = /* @__PURE__ */ new Map();
 var customEdited = /* @__PURE__ */ new Set();
 function defaultCommitMessage(sync) {
@@ -16151,7 +16296,7 @@ function syncTone(sync) {
 	if (!sync.workingTree?.clean || sync.summary?.totalAhead > 0 || sync.summary?.totalBehind > 0 || sync.syncState === "local-only") return "warn";
 	return "ok";
 }
-function statusPillText(sync) {
+function statusPillText$1(sync) {
 	if (!sync) return "";
 	const wt = sync.workingTree;
 	if (wt?.conflicted > 0) return `${wt.conflicted} conflict`;
@@ -16245,7 +16390,7 @@ function pagesDisplay(pages) {
 		hint: pages.error || ""
 	};
 }
-function popoverSignature() {
+function popoverSignature$1() {
 	const s = ctx.liveSync;
 	const p = ctx.livePages;
 	const sp = ctx.syncPanel;
@@ -16275,7 +16420,7 @@ function popoverSignature() {
 function closePopover() {
 	if (!ctx.syncPanel.open) return;
 	ctx.syncPanel.open = false;
-	lastPopoverSig = "";
+	lastPopoverSig$1 = "";
 	renderSyncPopover();
 }
 function initSyncPopover() {
@@ -16285,12 +16430,13 @@ function initSyncPopover() {
 	btn.addEventListener("click", (event) => {
 		event.stopPropagation();
 		if (!isDesktopRuntime() || !ctx.liveSync) return;
+		if (!ctx.syncPanel.open && ctx.serverPanel.open) ctx.serverPanel.open = false;
 		ctx.syncPanel.open = !ctx.syncPanel.open;
 		if (ctx.syncPanel.open) {
 			const repoPath = ctx.liveSync.repoPath;
 			if (!ctx.livePages || ctx.livePages.repoPath !== repoPath) ctx.onLiveAction?.({ method: "getPagesStatus" });
 		}
-		lastPopoverSig = "";
+		lastPopoverSig$1 = "";
 		renderSyncPopover();
 	});
 	document.addEventListener("pointerdown", (event) => {
@@ -16324,9 +16470,9 @@ function renderSyncPopover() {
 	btn.classList.toggle("is-busy", ctx.syncPanel.busy);
 	pop.hidden = !ctx.syncPanel.open;
 	if (!ctx.syncPanel.open) return;
-	const sig = popoverSignature();
-	if (sig === lastPopoverSig && pop.childElementCount > 0) return;
-	lastPopoverSig = sig;
+	const sig = popoverSignature$1();
+	if (sig === lastPopoverSig$1 && pop.childElementCount > 0) return;
+	lastPopoverSig$1 = sig;
 	const activeWasInput = document.activeElement?.id === "syncCommitMsg";
 	clear(pop);
 	const repoPath = sync.repoPath;
@@ -16337,7 +16483,7 @@ function renderSyncPopover() {
 	titleWrap.appendChild(el("span", "sync-pop-repo", sync.repoName));
 	titleWrap.appendChild(el("span", "sync-pop-branch", sync.headRef));
 	head.appendChild(titleWrap);
-	head.appendChild(el("span", `sync-pop-pill is-${tone}`, statusPillText(sync)));
+	head.appendChild(el("span", `sync-pop-pill is-${tone}`, statusPillText$1(sync)));
 	pop.appendChild(head);
 	const body = el("div", "sync-pop-body");
 	if (wt && !wt.clean && wt.files.length > 0) {
@@ -16475,6 +16621,317 @@ function triggerSync(mode, message) {
 		params: {
 			mode,
 			message
+		}
+	});
+	requestRender();
+}
+// src/ui/server.js
+/**
+* server.js — Local Server Launcher popover (Desktop runtime only).
+*
+* Keeps standalone `gitwave.html` 100% offline, zero-network, and zero-process:
+* the `srv` button in `01 // SOURCES` stays hidden unless running inside the
+* Tauri desktop app with an active local repository.
+*
+* Server targets are auto-detected per repository (e.g. `node review/serve.mjs`
+* or `package.json` dev/serve/start scripts) and only launched on explicit user
+* click after previewing the exact command line.
+*/
+var lastPopoverSig = "";
+var draftArgs = /* @__PURE__ */ new Map();
+function repoKey(path) {
+	return String(path || "").toLowerCase();
+}
+function activeStatusFor(repoPath) {
+	if (!repoPath) return null;
+	return ctx.serverStatuses?.[repoKey(repoPath)] ?? null;
+}
+function isLiveStatus(st) {
+	return st === "running" || st === "starting";
+}
+function btnTone(status) {
+	if (!status) return "idle";
+	if (status.status === "running") return "ok";
+	if (status.status === "starting") return "warn";
+	if (status.status === "error") return "risk";
+	return "idle";
+}
+function statusPillText(status) {
+	if (!status) return "stopped";
+	if (status.status === "running") return status.port ? `live :${status.port}` : "running";
+	if (status.status === "starting") return "starting…";
+	if (status.status === "error") return status.exitCode !== null && status.exitCode !== void 0 ? `err (${status.exitCode})` : "error";
+	return "stopped";
+}
+function argDraftKey(repoPath, targetId) {
+	return `${repoKey(repoPath)}::${targetId}`;
+}
+function selectedTarget(targets, repoPath) {
+	if (!targets.length) return null;
+	const saved = ctx.serverPanel.selectedTargetId;
+	const active = activeStatusFor(repoPath);
+	if (saved) {
+		const match = targets.find((t) => t.id === saved);
+		if (match) return match;
+	}
+	if (active?.targetId) {
+		const match = targets.find((t) => t.id === active.targetId);
+		if (match) return match;
+	}
+	return targets[0];
+}
+function previewCommand(target, argsText) {
+	if (!target) return "";
+	const trimmed = String(argsText || "").trim();
+	if (target.kind === "node") return trimmed ? `node ${target.label} ${trimmed}` : `node ${target.label}`;
+	if (target.kind === "npm") return trimmed ? `${target.label} -- ${trimmed}` : target.label;
+	return target.displayCmd || target.label;
+}
+function popoverSignature() {
+	const sp = ctx.serverPanel;
+	const repoPath = ctx.liveSync?.repoPath ?? "";
+	const st = activeStatusFor(repoPath);
+	const targetsSig = (ctx.serverTargets ?? []).map((t) => `${t.id}:${t.displayCmd}`).join(",");
+	const logsLen = st?.logs?.length ?? 0;
+	const lastLog = logsLen > 0 ? st.logs[logsLen - 1] : "";
+	return [
+		sp.open ? 1 : 0,
+		sp.busy ? 1 : 0,
+		sp.loading ? 1 : 0,
+		sp.selectedTargetId,
+		sp.lastError,
+		repoPath,
+		targetsSig,
+		st?.status ?? "",
+		st?.targetId ?? "",
+		st?.port ?? "",
+		st?.url ?? "",
+		st?.exitCode ?? "",
+		logsLen,
+		lastLog
+	].join("|");
+}
+function closeServerPopover() {
+	if (!ctx.serverPanel.open) return;
+	ctx.serverPanel.open = false;
+	lastPopoverSig = "";
+	renderServerPopover();
+}
+function initServerPopover() {
+	const btn = document.getElementById("treeServerBtn");
+	const pop = document.getElementById("serverPopover");
+	if (!btn || !pop) return;
+	btn.addEventListener("click", (event) => {
+		event.stopPropagation();
+		if (!isDesktopRuntime() || !ctx.liveSync) return;
+		if (!ctx.serverPanel.open && ctx.syncPanel.open) ctx.syncPanel.open = false;
+		ctx.serverPanel.open = !ctx.serverPanel.open;
+		if (ctx.serverPanel.open) {
+			ctx.onLiveAction?.({ method: "listServerTargets" });
+			ctx.onLiveAction?.({ method: "pollServerStatuses" });
+		}
+		lastPopoverSig = "";
+		requestRender();
+	});
+	document.addEventListener("pointerdown", (event) => {
+		if (!ctx.serverPanel.open) return;
+		const target = event.target;
+		if (!(target instanceof Node)) return;
+		if (pop.contains(target) || btn.contains(target)) return;
+		closeServerPopover();
+	});
+	document.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && ctx.serverPanel.open) {
+			event.stopPropagation();
+			closeServerPopover();
+		}
+	});
+}
+function renderServerPopover() {
+	const btn = document.getElementById("treeServerBtn");
+	const pop = document.getElementById("serverPopover");
+	if (!btn || !pop) return;
+	const available = isDesktopRuntime() && Boolean(ctx.liveSync);
+	btn.hidden = !available;
+	if (!available) {
+		pop.hidden = true;
+		return;
+	}
+	const repoPath = ctx.liveSync.repoPath;
+	const repoName = ctx.liveSync.repoName;
+	const status = activeStatusFor(repoPath);
+	const tone = btnTone(status);
+	const running = isLiveStatus(status?.status);
+	btn.dataset.tone = tone;
+	btn.classList.toggle("is-busy", ctx.serverPanel.busy || status?.status === "starting");
+	btn.setAttribute("aria-expanded", ctx.serverPanel.open ? "true" : "false");
+	btn.title = running ? `Local Server running${status?.port ? ` on :${status.port}` : ""} — click to manage or open` : "Local Server — start, stop, or open this repo's Node.js server";
+	pop.hidden = !ctx.serverPanel.open;
+	if (!ctx.serverPanel.open) return;
+	const sig = popoverSignature();
+	if (sig === lastPopoverSig && pop.childElementCount > 0) return;
+	lastPopoverSig = sig;
+	const activeElId = document.activeElement?.id ?? "";
+	const prevLogEl = pop.querySelector(".srv-pop-logs");
+	const stickBottom = prevLogEl ? prevLogEl.scrollHeight - prevLogEl.scrollTop - prevLogEl.clientHeight < 24 : true;
+	clear(pop);
+	const busy = ctx.serverPanel.busy;
+	const targets = Array.isArray(ctx.serverTargets) ? ctx.serverTargets : [];
+	const target = selectedTarget(targets, repoPath);
+	const head = el("div", "sync-pop-head");
+	const titleWrap = el("div", "sync-pop-title");
+	titleWrap.appendChild(el("span", "sync-pop-repo", repoName));
+	titleWrap.appendChild(el("span", "sync-pop-branch", "local server"));
+	head.appendChild(titleWrap);
+	const pillClass = tone === "ok" ? "sync-pop-pill is-ok" : tone === "warn" ? "sync-pop-pill is-warn" : tone === "risk" ? "sync-pop-pill is-risk" : "sync-pop-pill";
+	head.appendChild(el("span", pillClass, statusPillText(status)));
+	pop.appendChild(head);
+	const body = el("div", "sync-pop-body");
+	if (ctx.serverPanel.loading && targets.length === 0) body.appendChild(el("div", "sync-pop-clean", "Scanning repository for server scripts…"));
+	else if (targets.length === 0) body.appendChild(el("div", "sync-pop-clean", "No Node server script or dev/serve/start npm script detected in this repo."));
+	else {
+		const draftKey = argDraftKey(repoPath, target.id);
+		if (!draftArgs.has(draftKey)) draftArgs.set(draftKey, (target.defaultArgs ?? []).join(" "));
+		const currentArgs = draftArgs.get(draftKey) ?? "";
+		if (targets.length > 1) {
+			const selWrap = el("div", "srv-pop-field");
+			selWrap.appendChild(el("label", "srv-pop-label", "TARGET"));
+			const select = document.createElement("select");
+			select.id = "srvTargetSelect";
+			select.className = "sync-pop-input srv-pop-select";
+			select.setAttribute("aria-label", "Server target");
+			select.disabled = busy || running;
+			for (const t of targets) {
+				const opt = document.createElement("option");
+				opt.value = t.id;
+				opt.textContent = `${t.label} (${t.source === "package.json" ? "npm" : "node"})`;
+				opt.selected = t.id === target.id;
+				select.appendChild(opt);
+			}
+			select.addEventListener("change", () => {
+				ctx.serverPanel.selectedTargetId = select.value;
+				lastPopoverSig = "";
+				renderServerPopover();
+			});
+			selWrap.appendChild(select);
+			body.appendChild(selWrap);
+		}
+		const argsWrap = el("div", "srv-pop-field");
+		argsWrap.appendChild(el("label", "srv-pop-label", "ARGS"));
+		const input = document.createElement("input");
+		input.id = "srvArgsInput";
+		input.type = "text";
+		input.className = "sync-pop-input";
+		input.placeholder = target.kind === "node" ? "e.g. 4173" : "optional extra args…";
+		input.setAttribute("aria-label", "Server arguments");
+		input.disabled = busy || running;
+		input.value = currentArgs;
+		input.addEventListener("input", () => {
+			draftArgs.set(draftKey, input.value);
+			const prev = pop.querySelector(".srv-pop-cmd");
+			if (prev) prev.textContent = previewCommand(target, input.value);
+		});
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter" && !busy && !running) {
+				event.preventDefault();
+				triggerStart(target.id, input.value);
+			}
+		});
+		argsWrap.appendChild(input);
+		body.appendChild(argsWrap);
+		const cmdLine = el("div", "srv-pop-cmd", running && status?.command ? status.command : previewCommand(target, currentArgs));
+		cmdLine.title = "Command executed directly without shell interpolation";
+		body.appendChild(cmdLine);
+		const actions = el("div", "sync-pop-actions");
+		const primaryBtn = document.createElement("button");
+		primaryBtn.type = "button";
+		primaryBtn.className = running ? "sync-pop-btn is-stop" : "sync-pop-btn is-primary";
+		primaryBtn.disabled = busy;
+		primaryBtn.textContent = busy ? running ? "Stopping…" : "Starting…" : running ? "Stop Server" : "Start Server";
+		primaryBtn.addEventListener("click", () => {
+			if (running) ctx.onLiveAction?.({ method: "stopServer" });
+			else triggerStart(target.id, draftArgs.get(draftKey) ?? "");
+		});
+		actions.appendChild(primaryBtn);
+		const subRow = el("div", "sync-pop-subactions");
+		if (running) {
+			const restartBtn = document.createElement("button");
+			restartBtn.type = "button";
+			restartBtn.className = "sync-pop-mini";
+			restartBtn.disabled = busy;
+			restartBtn.textContent = "Restart";
+			restartBtn.addEventListener("click", () => {
+				ctx.onLiveAction?.({
+					method: "restartServer",
+					params: {
+						targetId: status?.targetId || target.id,
+						extraArgs: draftArgs.get(draftKey) ?? ""
+					}
+				});
+			});
+			subRow.appendChild(restartBtn);
+		}
+		const rescanBtn = document.createElement("button");
+		rescanBtn.type = "button";
+		rescanBtn.className = "sync-pop-mini";
+		rescanBtn.disabled = busy || ctx.serverPanel.loading;
+		rescanBtn.textContent = "Rescan";
+		rescanBtn.title = "Re-scan repository for server scripts";
+		rescanBtn.addEventListener("click", () => {
+			ctx.onLiveAction?.({ method: "listServerTargets" });
+		});
+		subRow.appendChild(rescanBtn);
+		actions.appendChild(subRow);
+		body.appendChild(actions);
+	}
+	if (ctx.serverPanel.lastError) body.appendChild(el("div", "sync-pop-feedback is-risk", ctx.serverPanel.lastError));
+	if (status?.logs && status.logs.length > 0) {
+		const logWrap = el("div", "srv-pop-logs");
+		for (const line of status.logs.slice(-60)) logWrap.appendChild(el("div", "srv-pop-log-line", line));
+		body.appendChild(logWrap);
+		if (stickBottom) queueMicrotask(() => {
+			logWrap.scrollTop = logWrap.scrollHeight;
+		});
+	}
+	pop.appendChild(body);
+	const openUrl = status?.url || (running ? target?.defaultUrl : null);
+	const foot = el("div", "sync-pop-pages");
+	const fLeft = el("div", "sync-pop-pages-left");
+	fLeft.appendChild(el("span", "sync-pop-pages-label", "URL"));
+	const urlText = openUrl ? openUrl.replace(/^[a-z]+:\/\//i, "") : target?.defaultUrl ? `${target.defaultUrl.replace(/^[a-z]+:\/\//i, "")} (idle)` : "—";
+	const urlSpan = el("span", openUrl ? "srv-pop-url is-live" : "srv-pop-url", urlText);
+	if (openUrl) urlSpan.title = openUrl;
+	fLeft.appendChild(urlSpan);
+	foot.appendChild(fLeft);
+	const fRight = el("div", "sync-pop-pages-right");
+	if (openUrl) {
+		const openBtn = document.createElement("button");
+		openBtn.type = "button";
+		openBtn.className = "sync-pop-link";
+		openBtn.textContent = "Open ↗";
+		openBtn.title = openUrl;
+		openBtn.addEventListener("click", () => {
+			ctx.onLiveAction?.({
+				method: "openExternal",
+				params: { url: openUrl }
+			});
+		});
+		fRight.appendChild(openBtn);
+	}
+	foot.appendChild(fRight);
+	pop.appendChild(foot);
+	if (activeElId === "srvArgsInput") {
+		const nextInput = document.getElementById("srvArgsInput");
+		if (nextInput && !nextInput.disabled) nextInput.focus();
+	}
+}
+function triggerStart(targetId, extraArgs) {
+	ctx.serverPanel.lastError = "";
+	ctx.onLiveAction?.({
+		method: "startServer",
+		params: {
+			targetId,
+			extraArgs
 		}
 	});
 	requestRender();
@@ -18163,6 +18620,7 @@ function renderAll() {
 	if (diffView) diffView.hidden = mode !== "diff";
 	if (ctx.treeOpen) renderTree();
 	renderSyncPopover();
+	renderServerPopover();
 	syncCartridgeDeck();
 	const expanded = mode === "depth";
 	for (const id of [
@@ -18273,6 +18731,7 @@ try {
 	initHelp();
 	initControls();
 	initSyncPopover();
+	initServerPopover();
 	initCartridgeModal();
 	initAgentPod();
 	initKeyboard();
@@ -19061,34 +19520,56 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 9px 11px 7px;
+  gap: 5px;
+  padding: 9px 9px 7px;
   border-bottom: 1px solid var(--line-soft);
 }
 
 .tree-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
-.op-sync {
+.op-sync,
+.op-srv {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding-inline: 7px;
+  gap: 4px;
+  padding-inline: 6px;
 }
 
-.op-sync[hidden] {
+.op-sync[hidden],
+.op-srv[hidden] {
   display: none;
 }
 
-.sync-btn-dot {
+.sync-btn-dot,
+.srv-btn-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 65%, transparent);
+}
+
+.op-srv[data-tone="idle"] .srv-btn-dot {
+  background: var(--dimmer);
+  box-shadow: none;
+}
+
+.op-srv[data-tone="warn"] .srv-btn-dot {
+  background: var(--open);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--open) 70%, transparent);
+}
+
+.op-srv[data-tone="risk"] .srv-btn-dot {
+  background: var(--risk);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--risk) 70%, transparent);
+}
+
+.op-srv.is-busy .srv-btn-dot {
+  animation: syncPulse 900ms ease-in-out infinite;
 }
 
 .op-sync[data-tone="warn"] .sync-btn-dot {
@@ -19428,6 +19909,106 @@ select:focus {
   color: var(--dimmer);
   padding: 0 11px 8px;
   background: color-mix(in srgb, var(--panel) 55%, var(--panel-hi));
+}
+
+.srv-popover {
+  width: 286px;
+}
+
+.srv-pop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.srv-pop-label {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--dimmer);
+}
+
+.srv-pop-select {
+  cursor: pointer;
+}
+
+.srv-pop-cmd {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--bg) 72%, var(--panel));
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.sync-pop-btn.is-stop {
+  border-color: color-mix(in srgb, var(--risk) 50%, var(--line));
+  background: color-mix(in srgb, var(--risk) 14%, var(--panel));
+  color: var(--risk);
+}
+
+.sync-pop-btn.is-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--risk) 24%, var(--panel));
+}
+
+.srv-pop-logs {
+  max-height: 132px;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--dim);
+}
+
+.srv-pop-log-line {
+  white-space: pre;
+}
+
+.srv-pop-url {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dimmer);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srv-pop-url.is-live {
+  color: var(--ok);
+}
+
+.tree-srv-pill {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  margin-right: 3px;
+  border: 1px solid var(--line-soft);
+  color: var(--dim);
+}
+
+.tree-srv-pill.is-live {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.tree-srv-pill.is-starting {
+  color: var(--open);
+  border-color: color-mix(in srgb, var(--open) 45%, var(--line));
+  background: color-mix(in srgb, var(--open) 12%, transparent);
 }
 
 .tree-head-tag {
@@ -23533,10 +24114,16 @@ select:focus {
           <span class="sync-btn-dot" aria-hidden="true"></span>
           <span>sync</span>
         </button>
+        <button class="op op-xs op-srv" id="treeServerBtn" type="button" hidden aria-expanded="false"
+                aria-controls="serverPopover" title="Local Server — start, stop, or open this repo's Node.js server">
+          <span class="srv-btn-dot" aria-hidden="true"></span>
+          <span>srv</span>
+        </button>
         <button class="op op-xs" id="treeBrowserBtn" type="button" title="Browse all wavetables in grid">grid</button>
       </div>
     </div>
     <div class="sync-popover" id="syncPopover" role="dialog" aria-label="Quick Git Sync and GitHub Pages" hidden></div>
+    <div class="sync-popover srv-popover" id="serverPopover" role="dialog" aria-label="Local Node Server Launcher" hidden></div>
     <div class="tree-body" id="gitTreeBody"></div>
   </aside>
 

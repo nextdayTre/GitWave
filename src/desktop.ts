@@ -161,6 +161,79 @@ export function initDesktopBridge(): void {
   let activeRepoPath = "";
   let cachedRepos: unknown[] = [];
   let activeSync: unknown = null;
+  let serverPollTimer: ReturnType<typeof setInterval> | 0 = 0;
+
+  function toRepoKey(p: string): string {
+    return String(p || "").toLowerCase();
+  }
+
+  function hasLiveServer(): boolean {
+    const vals = Object.values(ctx.serverStatuses ?? {});
+    return vals.some((s) => s && (s.status === "running" || s.status === "starting"));
+  }
+
+  function syncServerPollLoop(): void {
+    const shouldPoll = ctx.serverPanel.open || hasLiveServer();
+    if (shouldPoll && !serverPollTimer) {
+      serverPollTimer = setInterval(() => {
+        if (!ctx.serverPanel.open && !hasLiveServer()) {
+          clearInterval(serverPollTimer);
+          serverPollTimer = 0;
+          return;
+        }
+        void pollServerStatuses();
+      }, 750);
+    } else if (!shouldPoll && serverPollTimer) {
+      clearInterval(serverPollTimer);
+      serverPollTimer = 0;
+    }
+  }
+
+  async function pollServerStatuses(): Promise<void> {
+    try {
+      const list = await invoke<Array<Record<string, unknown>>>("get_repo_server_statuses");
+      const next: Record<string, unknown> = {};
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const rp = typeof item.repoPath === "string" ? item.repoPath : "";
+          if (rp) next[toRepoKey(rp)] = item;
+        }
+      }
+      ctx.serverStatuses = next as typeof ctx.serverStatuses;
+      syncServerPollLoop();
+      requestRender();
+    } catch {
+      /* non-fatal */
+    }
+  }
+
+  async function loadServerTargetsFor(target: string): Promise<void> {
+    if (!target) return;
+    ctx.serverPanel.loading = true;
+    ctx.serverPanel.repoPath = target;
+    requestRender();
+    try {
+      const targets = await invoke<Array<Record<string, unknown>>>("list_server_targets", {
+        repoPath: target,
+      });
+      if (target !== activeRepoPath) return;
+      ctx.serverTargets = Array.isArray(targets)
+        ? (targets as unknown as typeof ctx.serverTargets)
+        : [];
+      const curId = ctx.serverPanel.selectedTargetId;
+      if (!curId || !ctx.serverTargets.some((t) => t.id === curId)) {
+        ctx.serverPanel.selectedTargetId = ctx.serverTargets[0]?.id ?? "";
+      }
+      ctx.serverPanel.loading = false;
+      requestRender();
+    } catch (err) {
+      if (target !== activeRepoPath) return;
+      ctx.serverTargets = [];
+      ctx.serverPanel.loading = false;
+      ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+      requestRender();
+    }
+  }
 
   async function handleAction(action: { method?: string; params?: Record<string, unknown> }) {
     if (!action || typeof action.method !== "string") return;
@@ -205,6 +278,76 @@ export function initDesktopBridge(): void {
         gw.applyLiveState?.({
           announceText: `could not open folder: ${err instanceof Error ? err.message : String(err)}`,
         });
+      }
+      return;
+    }
+
+    if (action.method === "listServerTargets") {
+      await loadServerTargetsFor(activeRepoPath);
+      syncServerPollLoop();
+      return;
+    }
+
+    if (action.method === "pollServerStatuses") {
+      await pollServerStatuses();
+      return;
+    }
+
+    if (action.method === "startServer" || action.method === "restartServer") {
+      const target = activeRepoPath;
+      if (!target || ctx.serverPanel.busy) return;
+      const targetId = typeof params.targetId === "string" ? params.targetId : "";
+      const extraArgs = typeof params.extraArgs === "string" ? params.extraArgs : "";
+      if (!targetId) return;
+      ctx.serverPanel.busy = true;
+      ctx.serverPanel.lastError = "";
+      requestRender();
+      try {
+        const res = await invoke<Record<string, unknown>>("start_repo_server", {
+          repoPath: target,
+          targetId,
+          extraArgs,
+        });
+        const rp = typeof res.repoPath === "string" ? res.repoPath : target;
+        ctx.serverStatuses = {
+          ...ctx.serverStatuses,
+          [toRepoKey(rp)]: res as unknown as (typeof ctx.serverStatuses)[string],
+        };
+        ctx.serverPanel.busy = false;
+        syncServerPollLoop();
+        requestRender();
+      } catch (err) {
+        ctx.serverPanel.busy = false;
+        ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+        syncServerPollLoop();
+        requestRender();
+      }
+      return;
+    }
+
+    if (action.method === "stopServer") {
+      const target = activeRepoPath;
+      if (!target || ctx.serverPanel.busy) return;
+      ctx.serverPanel.busy = true;
+      ctx.serverPanel.lastError = "";
+      requestRender();
+      try {
+        const res = await invoke<Record<string, unknown> | null>("stop_repo_server", {
+          repoPath: target,
+        });
+        if (res && typeof res.repoPath === "string") {
+          ctx.serverStatuses = {
+            ...ctx.serverStatuses,
+            [toRepoKey(res.repoPath)]: res as unknown as (typeof ctx.serverStatuses)[string],
+          };
+        }
+        ctx.serverPanel.busy = false;
+        syncServerPollLoop();
+        requestRender();
+      } catch (err) {
+        ctx.serverPanel.busy = false;
+        ctx.serverPanel.lastError = err instanceof Error ? err.message : String(err);
+        requestRender();
       }
       return;
     }
@@ -338,6 +481,9 @@ export function initDesktopBridge(): void {
       if (!target) return;
       if (action.method === "loadRepo" && target !== activeRepoPath) {
         ctx.livePages = null;
+        ctx.serverTargets = [];
+        ctx.serverPanel.selectedTargetId = "";
+        ctx.serverPanel.lastError = "";
         if (ctx.syncPanel.lastRepoPath !== target) {
           ctx.syncPanel.lastOk = null;
           ctx.syncPanel.lastMessage = "";
@@ -371,6 +517,10 @@ export function initDesktopBridge(): void {
           preserveMode: true,
           announceText: `loaded ${res.sync?.repoName ?? "repo"}`,
         });
+        if (action.method === "loadRepo") {
+          void loadServerTargetsFor(activeRepoPath);
+          void pollServerStatuses();
+        }
       } catch (err) {
         if (mySeq !== loadSeq) return;
         gw.applyLiveState?.({
@@ -423,6 +573,8 @@ export function initDesktopBridge(): void {
           },
           announceText: `desktop: ${boot.snapshot.sync?.repoName ?? "ready"} (${cachedRepos.length} repos)`,
         });
+        void loadServerTargetsFor(activeRepoPath);
+        void pollServerStatuses();
       } else {
         gw.applyLiveState?.({
           repos: cachedRepos,

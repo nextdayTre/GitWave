@@ -154,6 +154,41 @@ export interface SyncPanelState {
   lastRepoPath: string;
 }
 
+export interface ServerTarget {
+  id: string;
+  label: string;
+  kind: "node" | "npm" | string;
+  program: string;
+  defaultArgs: string[];
+  defaultUrl: string | null;
+  displayCmd: string;
+  source: string;
+}
+
+export interface ServerStatus {
+  repoPath: string;
+  repoName: string;
+  targetId: string;
+  label: string;
+  command: string;
+  pid: number;
+  status: "starting" | "running" | "stopped" | "error" | string;
+  url: string | null;
+  defaultUrl: string | null;
+  port: number | null;
+  exitCode: number | null;
+  logs: string[];
+}
+
+export interface ServerPanelState {
+  open: boolean;
+  busy: boolean;
+  loading: boolean;
+  repoPath: string;
+  selectedTargetId: string;
+  lastError: string;
+}
+
 export interface Wave {
   ref: GitRef;
   points: WavePoint[];
@@ -292,6 +327,12 @@ export interface AppContext {
   livePages: LivePagesState | null;
   /** Quick Sync popover UI state (desktop only). */
   syncPanel: SyncPanelState;
+  /** Detected local server targets for the active repo (desktop only). */
+  serverTargets: ServerTarget[];
+  /** Live managed server statuses keyed by normalized lowercase repoPath (desktop only). */
+  serverStatuses: Record<string, ServerStatus>;
+  /** Local Server Runner popover UI state (desktop only). */
+  serverPanel: ServerPanelState;
   /** Discovered local Git repositories ("Cartridge Shelf"). */
   liveRepos: LiveRepoSummary[];
   /** Path of a repository currently being switched to (for subtle visual pending state). */
@@ -355,6 +396,9 @@ export const ctx: AppContext = {
   liveSync: null,
   livePages: null,
   syncPanel: { open: false, busy: false, lastOk: null, lastMessage: "", lastRepoPath: "" },
+  serverTargets: [],
+  serverStatuses: {},
+  serverPanel: { open: false, busy: false, loading: false, repoPath: "", selectedTargetId: "", lastError: "" },
   liveRepos: [],
   loadingRepo: null,
   onLiveAction: null,

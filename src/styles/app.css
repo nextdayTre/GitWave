@@ -722,34 +722,56 @@ select:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 9px 11px 7px;
+  gap: 5px;
+  padding: 9px 9px 7px;
   border-bottom: 1px solid var(--line-soft);
 }
 
 .tree-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
-.op-sync {
+.op-sync,
+.op-srv {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding-inline: 7px;
+  gap: 4px;
+  padding-inline: 6px;
 }
 
-.op-sync[hidden] {
+.op-sync[hidden],
+.op-srv[hidden] {
   display: none;
 }
 
-.sync-btn-dot {
+.sync-btn-dot,
+.srv-btn-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 6px color-mix(in srgb, var(--ok) 65%, transparent);
+}
+
+.op-srv[data-tone="idle"] .srv-btn-dot {
+  background: var(--dimmer);
+  box-shadow: none;
+}
+
+.op-srv[data-tone="warn"] .srv-btn-dot {
+  background: var(--open);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--open) 70%, transparent);
+}
+
+.op-srv[data-tone="risk"] .srv-btn-dot {
+  background: var(--risk);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--risk) 70%, transparent);
+}
+
+.op-srv.is-busy .srv-btn-dot {
+  animation: syncPulse 900ms ease-in-out infinite;
 }
 
 .op-sync[data-tone="warn"] .sync-btn-dot {
@@ -1089,6 +1111,106 @@ select:focus {
   color: var(--dimmer);
   padding: 0 11px 8px;
   background: color-mix(in srgb, var(--panel) 55%, var(--panel-hi));
+}
+
+.srv-popover {
+  width: 286px;
+}
+
+.srv-pop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.srv-pop-label {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--dimmer);
+}
+
+.srv-pop-select {
+  cursor: pointer;
+}
+
+.srv-pop-cmd {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--bg) 72%, var(--panel));
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.sync-pop-btn.is-stop {
+  border-color: color-mix(in srgb, var(--risk) 50%, var(--line));
+  background: color-mix(in srgb, var(--risk) 14%, var(--panel));
+  color: var(--risk);
+}
+
+.sync-pop-btn.is-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--risk) 24%, var(--panel));
+}
+
+.srv-pop-logs {
+  max-height: 132px;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--dim);
+}
+
+.srv-pop-log-line {
+  white-space: pre;
+}
+
+.srv-pop-url {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--dimmer);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srv-pop-url.is-live {
+  color: var(--ok);
+}
+
+.tree-srv-pill {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  margin-right: 3px;
+  border: 1px solid var(--line-soft);
+  color: var(--dim);
+}
+
+.tree-srv-pill.is-live {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.tree-srv-pill.is-starting {
+  color: var(--open);
+  border-color: color-mix(in srgb, var(--open) 45%, var(--line));
+  background: color-mix(in srgb, var(--open) 12%, transparent);
 }
 
 .tree-head-tag {
