@@ -5255,9 +5255,15 @@ var ctx = {
 	render: () => {}
 };
 function setAgent(patch) {
+	const prev = ctx.agent;
 	ctx.agent = normalizeAgentPatch(ctx.agent, patch);
+	audioHooks.onAgentChange?.(prev, ctx.agent);
 	requestRender();
 	return ctx.agent;
+}
+var audioHooks = {};
+function registerAudioHooks(hooks) {
+	audioHooks = hooks;
 }
 var gestureTimer = 0;
 /**
@@ -5276,6 +5282,7 @@ function startGesture(id, opts = {}) {
 		frozenT: at ?? (opts.frozen || ctx.reducedMotion ? .55 : null)
 	};
 	ctx.gesture = run;
+	if (at === null) audioHooks.onGestureStart?.(id, run.detail);
 	if (at === null) gestureTimer = setTimeout(() => {
 		if (ctx.gesture === run) {
 			ctx.gesture = null;
@@ -5535,8 +5542,1775 @@ function getState() {
 			detail: pose.detail,
 			done: pose.done
 		} : null,
+		audio: audioHooks.getAudio ? audioHooks.getAudio() : {
+			mode: "off",
+			gain: .55,
+			subFeel: false,
+			speech: false,
+			active: false
+		},
 		hash: typeof location !== "undefined" ? location.hash : ""
 	};
+}
+// src/core/sonify.ts
+var AUDIO_MODES = [
+	"off",
+	"earcons",
+	"ambient"
+];
+var DEFAULT_AUDIO_SETTINGS = {
+	mode: "off",
+	gain: .55,
+	subFeel: false,
+	speech: false
+};
+var AUDIO_MODE_SET = new Set(AUDIO_MODES);
+function normalizeAudioPatch(base, patch) {
+	if (!patch || typeof patch !== "object") return base;
+	return {
+		mode: typeof patch.mode === "string" && AUDIO_MODE_SET.has(patch.mode) ? patch.mode : base.mode,
+		gain: typeof patch.gain === "number" && Number.isFinite(patch.gain) ? clamp(patch.gain, 0, 1) : base.gain,
+		subFeel: typeof patch.subFeel === "boolean" ? patch.subFeel : base.subFeel,
+		speech: typeof patch.speech === "boolean" ? patch.speech : base.speech
+	};
+}
+/**
+* Compute deterministic Fourier harmonics directly from any GitWave wavetable
+* or Agent Oscillator `Float32Array` slice so Web Audio `PeriodicWave` voices
+* sound genuinely like the mathematical wave on screen — with zero DC offset
+* and gentle studio high-harmonic roll-off.
+*/
+function sliceToHarmonics(slice, maxHarmonics = 24) {
+	const n = slice.length;
+	const count = Math.max(4, Math.min(48, Math.round(maxHarmonics)));
+	const real = new Float32Array(count + 1);
+	const imag = new Float32Array(count + 1);
+	if (n < 4) {
+		imag[1] = 1;
+		return {
+			real,
+			imag,
+			brightness: 0
+		};
+	}
+	let mean = 0;
+	for (let i = 0; i < n; i++) mean += slice[i];
+	mean /= n;
+	const twoPiOverN = Math.PI * 2 / n;
+	let peakMag = 0;
+	let weightedHarm = 0;
+	let sumMag = 0;
+	for (let k = 1; k <= count; k++) {
+		let re = 0;
+		let im = 0;
+		const step = twoPiOverN * k;
+		for (let i = 0; i < n; i++) {
+			const sample = slice[i] - mean;
+			const angle = step * i;
+			re += sample * Math.cos(angle);
+			im += sample * Math.sin(angle);
+		}
+		const tilt = 1 / (1 + .16 * (k - 1));
+		re = re / n * 2 * tilt;
+		im = im / n * 2 * tilt;
+		real[k] = re;
+		imag[k] = im;
+		const mag = Math.hypot(re, im);
+		if (mag > peakMag) peakMag = mag;
+		weightedHarm += k * mag;
+		sumMag += mag;
+	}
+	if (peakMag < 1e-6) {
+		imag[1] = 1;
+		return {
+			real,
+			imag,
+			brightness: 0
+		};
+	}
+	const invPeak = 1 / peakMag;
+	for (let k = 1; k <= count; k++) {
+		real[k] *= invPeak;
+		imag[k] *= invPeak;
+	}
+	return {
+		real,
+		imag,
+		brightness: clamp(((sumMag > 1e-9 ? weightedHarm / sumMag : 1) - 1) / Math.max(1, count - 1), 0, 1)
+	};
+}
+var PENTATONIC_HZ = [
+	98,
+	110,
+	130.81,
+	146.83,
+	164.81,
+	196,
+	220,
+	261.63,
+	293.66,
+	329.63,
+	392,
+	440,
+	523.25,
+	587.33,
+	659.25,
+	783.99
+];
+function slotPan(index, total = 32) {
+	const u = clamp(index / Math.max(1, total - 1), 0, 1);
+	return Number((-.78 + u * 1.56).toFixed(4));
+}
+function slotAcousticCue(slot, index, total = 32, hasRelease = false, tensionMax = 0) {
+	const level = clamp(Math.round(slot.level), 0, 15);
+	const norm = level / 15;
+	const empty = slot.count === 0;
+	const pan = slotPan(index, total);
+	const agentShimmer = slot.count > 0 ? clamp(slot.agentCount / slot.count, 0, 1) : 0;
+	const isMerge = slot.commits.some((commit) => commit.merge);
+	const tension = clamp(tensionMax, 0, 1);
+	return {
+		index,
+		empty,
+		freqHz: PENTATONIC_HZ[level],
+		pan,
+		gain: empty ? .025 : Number((.12 + norm * .24).toFixed(4)),
+		cutoffHz: empty ? 1100 : Math.round(1450 + norm * 2900 + agentShimmer * 1100),
+		agentShimmer,
+		isMerge,
+		hasRelease,
+		tensionBeatHz: !empty && tension > .25 ? Number((2.2 + tension * 2.8).toFixed(2)) : 0,
+		durationSec: empty ? .045 : Number((.13 + norm * .09).toFixed(3)),
+		subHz: Number((48 + norm * 92).toFixed(2)),
+		subGain: empty ? 0 : Number((.12 + norm * .24).toFixed(4))
+	};
+}
+/**
+* Build a deterministic 1.6-second stereo "Audio Glance" sweep plan across the
+* active 32-slot window so a blind listener hears the whole repo's rhythm in
+* the time a sighted user takes one glance at the waveform.
+*/
+function buildAudioGlancePlan(slots, tags, window, prs, durationSec = 1.6) {
+	const n = Math.max(1, slots.length);
+	const totalDur = clamp(durationSec, .8, 4);
+	const stepSec = totalDur / n;
+	const maxTension = prs.reduce((acc, pr) => Math.max(acc, pr.tension), 0);
+	const releaseSlots = /* @__PURE__ */ new Set();
+	const spanMs = Math.max(1, window.endMs - window.startMs);
+	for (const tag of tags) {
+		const t = Date.parse(tag.time);
+		if (!Number.isFinite(t) || t < window.startMs || t > window.endMs) continue;
+		const k = clamp(Math.floor((t - window.startMs) / spanMs * n), 0, n - 1);
+		releaseSlots.add(k);
+	}
+	const events = [];
+	for (let k = 0; k < n; k++) {
+		const slot = slots[k];
+		const hasRelease = releaseSlots.has(k);
+		const cue = slotAcousticCue(slot, k, n, hasRelease, maxTension);
+		const offsetSec = Number((k * stepSec).toFixed(4));
+		if (!cue.empty || k === 0 || k === n - 1 || k % 8 === 0) events.push({
+			offsetSec,
+			kind: "slot",
+			cue,
+			freqHz: cue.freqHz,
+			pan: cue.pan,
+			gain: cue.empty ? .018 : cue.gain,
+			durationSec: cue.empty ? .035 : Math.max(.085, stepSec * 2.1),
+			subHz: cue.subHz,
+			subGain: cue.subGain
+		});
+		if (hasRelease) events.push({
+			offsetSec,
+			kind: "release",
+			freqHz: 1046.5,
+			pan: cue.pan,
+			gain: .14,
+			durationSec: .28
+		});
+	}
+	if (prs.length > 0) {
+		const staleCount = prs.filter((pr) => pr.stale).length;
+		const baseOffset = Number((totalDur + .08).toFixed(4));
+		events.push({
+			offsetSec: baseOffset,
+			kind: "tension",
+			freqHz: staleCount > 0 ? 233.08 : 261.63,
+			pan: .25,
+			gain: .13 + clamp(maxTension, 0, 1) * .08,
+			durationSec: .42,
+			subHz: staleCount > 0 ? 58 : 65,
+			subGain: .16
+		});
+	}
+	return events;
+}
+var FORMULA_VOICE_BASE = {
+	lissajous: {
+		baseHz: 261.63,
+		cutoffHz: 3200,
+		timbreNote: "braided warm glass"
+	},
+	fm: {
+		baseHz: 293.66,
+		cutoffHz: 4200,
+		timbreNote: "crystalline bell"
+	},
+	harmonic: {
+		baseHz: 220,
+		cutoffHz: 2800,
+		timbreNote: "warm organ overtones"
+	},
+	chebyshev: {
+		baseHz: 246.94,
+		cutoffHz: 3600,
+		timbreNote: "bright polynomial reed"
+	},
+	interference: {
+		baseHz: 196,
+		cutoffHz: 2900,
+		timbreNote: "beating dual wave"
+	},
+	fold: {
+		baseHz: 174.61,
+		cutoffHz: 3400,
+		timbreNote: "west-coast wavefold"
+	},
+	pulse: {
+		baseHz: 233.08,
+		cutoffHz: 3100,
+		timbreNote: "sculpted synth pulse"
+	}
+};
+function agentAudioSignature(config) {
+	const harmonics = sliceToHarmonics(evaluateAgentSlice(config, .25, 0, 64), 20);
+	const meta = FORMULA_VOICE_BASE[config.formula] ?? FORMULA_VOICE_BASE.lissajous;
+	const carrierShift = .86 + (clamp(config.params.carrier, 1, 8) - 1) / 7 * .42;
+	const baseHz = Number((meta.baseHz * carrierShift).toFixed(2));
+	const cutoffHz = Math.round(clamp(meta.cutoffHz + config.params.modDepth * 420 + config.params.fold * 380, 1400, 5800));
+	const pan = Number(clamp(config.params.symmetry * .55, -.5, .5).toFixed(3));
+	const subHz = Number(clamp(baseHz * .25, 48, 130).toFixed(2));
+	return {
+		formula: config.formula,
+		harmonics,
+		baseHz,
+		cutoffHz,
+		pan,
+		subHz,
+		timbreNote: meta.timbreNote
+	};
+}
+var ACTIVITY_MOTIFS = {
+	idle: {
+		activity: "idle",
+		notes: [{
+			offsetSec: 0,
+			ratio: 1,
+			pan: 0,
+			gain: .08,
+			durationSec: .22
+		}],
+		pulseIntervalMs: 0,
+		pulseNote: null
+	},
+	reading: {
+		activity: "reading",
+		notes: [{
+			offsetSec: 0,
+			ratio: 1,
+			pan: -.35,
+			gain: .13,
+			durationSec: .14
+		}, {
+			offsetSec: .11,
+			ratio: 1.1225,
+			pan: .35,
+			gain: .14,
+			durationSec: .18
+		}],
+		pulseIntervalMs: 3600,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1,
+			pan: -.15,
+			gain: .055,
+			durationSec: .12
+		}
+	},
+	searching: {
+		activity: "searching",
+		notes: [{
+			offsetSec: 0,
+			ratio: 1,
+			pan: -.45,
+			gain: .13,
+			durationSec: .11
+		}, {
+			offsetSec: .12,
+			ratio: 1.4983,
+			pan: .45,
+			gain: .15,
+			durationSec: .22
+		}],
+		pulseIntervalMs: 2800,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1.4983,
+			pan: .2,
+			gain: .06,
+			durationSec: .11
+		}
+	},
+	diffing: {
+		activity: "diffing",
+		notes: [{
+			offsetSec: 0,
+			ratio: 1,
+			pan: -.6,
+			gain: .14,
+			durationSec: .12
+		}, {
+			offsetSec: .13,
+			ratio: 1.2599,
+			pan: .6,
+			gain: .14,
+			durationSec: .16
+		}],
+		pulseIntervalMs: 3e3,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1.2599,
+			pan: .35,
+			gain: .055,
+			durationSec: .11
+		}
+	},
+	editing: {
+		activity: "editing",
+		notes: [
+			{
+				offsetSec: 0,
+				ratio: 1,
+				pan: -.2,
+				gain: .14,
+				durationSec: .09
+			},
+			{
+				offsetSec: .09,
+				ratio: 1.2599,
+				pan: 0,
+				gain: .15,
+				durationSec: .1
+			},
+			{
+				offsetSec: .18,
+				ratio: 1.4983,
+				pan: .2,
+				gain: .16,
+				durationSec: .18
+			}
+		],
+		pulseIntervalMs: 2600,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1.2599,
+			pan: 0,
+			gain: .06,
+			durationSec: .09
+		}
+	},
+	pushing: {
+		activity: "pushing",
+		notes: [
+			{
+				offsetSec: 0,
+				ratio: 1,
+				pan: -.25,
+				gain: .13,
+				durationSec: .11
+			},
+			{
+				offsetSec: .1,
+				ratio: 1.4983,
+				pan: 0,
+				gain: .15,
+				durationSec: .12
+			},
+			{
+				offsetSec: .2,
+				ratio: 2,
+				pan: .35,
+				gain: .17,
+				durationSec: .24
+			}
+		],
+		pulseIntervalMs: 2500,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1.4983,
+			pan: .25,
+			gain: .06,
+			durationSec: .1
+		}
+	},
+	merging: {
+		activity: "merging",
+		notes: [
+			{
+				offsetSec: 0,
+				ratio: .8909,
+				pan: -.65,
+				gain: .13,
+				durationSec: .16
+			},
+			{
+				offsetSec: 0,
+				ratio: 1.1225,
+				pan: .65,
+				gain: .13,
+				durationSec: .16
+			},
+			{
+				offsetSec: .16,
+				ratio: 1,
+				pan: 0,
+				gain: .16,
+				durationSec: .26
+			},
+			{
+				offsetSec: .16,
+				ratio: 1.4983,
+				pan: 0,
+				gain: .12,
+				durationSec: .26
+			}
+		],
+		pulseIntervalMs: 3e3,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1,
+			pan: 0,
+			gain: .06,
+			durationSec: .14
+		}
+	},
+	cloning: {
+		activity: "cloning",
+		notes: [
+			{
+				offsetSec: 0,
+				ratio: .5,
+				pan: -.5,
+				gain: .13,
+				durationSec: .14
+			},
+			{
+				offsetSec: .1,
+				ratio: .7492,
+				pan: -.15,
+				gain: .14,
+				durationSec: .14
+			},
+			{
+				offsetSec: .2,
+				ratio: 1,
+				pan: .2,
+				gain: .15,
+				durationSec: .16
+			},
+			{
+				offsetSec: .3,
+				ratio: 1.4983,
+				pan: .5,
+				gain: .16,
+				durationSec: .24
+			}
+		],
+		pulseIntervalMs: 3200,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: .7492,
+			pan: 0,
+			gain: .055,
+			durationSec: .13
+		}
+	},
+	syncing: {
+		activity: "syncing",
+		notes: [
+			{
+				offsetSec: 0,
+				ratio: 1,
+				pan: -.45,
+				gain: .13,
+				durationSec: .13
+			},
+			{
+				offsetSec: .12,
+				ratio: 1.4983,
+				pan: .45,
+				gain: .14,
+				durationSec: .13
+			},
+			{
+				offsetSec: .24,
+				ratio: 1,
+				pan: 0,
+				gain: .15,
+				durationSec: .2
+			}
+		],
+		pulseIntervalMs: 3200,
+		pulseNote: {
+			offsetSec: 0,
+			ratio: 1,
+			pan: 0,
+			gain: .055,
+			durationSec: .12
+		}
+	}
+};
+function agentActivityMotif(activity) {
+	return ACTIVITY_MOTIFS[activity] ?? ACTIVITY_MOTIFS.idle;
+}
+var NEUTRAL_GESTURE_AUDIO = {
+	active: false,
+	pitchMult: 1,
+	cutoffHz: 2400,
+	spread: 0,
+	gain: 0,
+	beaconGain: 0,
+	beaconHz: 523.25,
+	subHz: 55,
+	subGain: 0
+};
+function gestureAcousticEnvelope(pose) {
+	if (!pose || pose.done) return { ...NEUTRAL_GESTURE_AUDIO };
+	const energy = clamp(Math.abs(pose.lift) * .65 + Math.abs(pose.shear) * .55 + pose.split * .65 + pose.ghost * .55 + pose.beacon * .7 + (1 - pose.unwind) * .6 + Math.abs(pose.fold) * .5, 0, 1);
+	const pitchMult = Number(clamp(1 + pose.lift * .35 + pose.drive * .4 - (1 - pose.unwind) * .18, .75, 1.45).toFixed(4));
+	const cutoffHz = Math.round(clamp(1600 + pose.glow * 1400 + pose.beacon * 1200, 1200, 5600));
+	const spread = Number(clamp(pose.split * .75 + Math.abs(pose.shear) * .35, 0, .8).toFixed(4));
+	const toneBeaconHz = pose.tone === "risk" ? 466.16 : pose.tone === "agent" ? 659.25 : pose.tone === "review" ? 587.33 : pose.tone === "open" ? 783.99 : 523.25;
+	return {
+		active: true,
+		pitchMult,
+		cutoffHz,
+		spread,
+		gain: Number((.06 + energy * .16).toFixed(4)),
+		beaconGain: Number((pose.beacon * .18).toFixed(4)),
+		beaconHz: toneBeaconHz,
+		subHz: Number(clamp(52 + energy * 85, 48, 145).toFixed(2)),
+		subGain: Number((energy * .24).toFixed(4))
+	};
+}
+function diffCueFromCounts(adds, dels) {
+	const safeAdds = Math.max(0, Number.isFinite(adds) ? adds : 0);
+	const safeDels = Math.max(0, Number.isFinite(dels) ? dels : 0);
+	const total = Math.max(1, safeAdds + safeDels);
+	const addRatio = safeAdds / total;
+	const delRatio = safeDels / total;
+	return {
+		delPan: -.58,
+		delHz: 196,
+		delGain: safeDels > 0 ? Number((.08 + delRatio * .12).toFixed(4)) : 0,
+		addPan: .58,
+		addHz: 392,
+		addGain: safeAdds > 0 ? Number((.08 + addRatio * .12).toFixed(4)) : 0
+	};
+}
+/**
+* Project the 32-slot repository timeline into a normalized sparse `[0..1]`
+* stimulus vector: `0` = flat resting black surface, `> 0` = active green
+* information emerging physically into 3D.
+*/
+function stimulusFieldFromSlots(slots) {
+	const out = new Float32Array(slots.length);
+	for (let i = 0; i < slots.length; i++) {
+		const slot = slots[i];
+		out[i] = slot.count > 0 ? clamp(slot.level / 15, 0, 1) : 0;
+	}
+	return out;
+}
+/**
+* Project any bipolar wavetable or Agent Oscillator slice (`[-1, 1]`) onto a
+* sparse `[0..1]` tactile stimulus array of width `cols` with a clean dead-zone
+* noise floor so quiet regions stay genuinely flat (`0`).
+*/
+function stimulusFieldFromSlice(slice, cols = 32, deadZone = .06) {
+	const width = Math.max(4, Math.min(128, Math.round(cols)));
+	const out = new Float32Array(width);
+	const n = slice.length;
+	if (n === 0) return out;
+	const dz = clamp(deadZone, 0, .5);
+	const invSpan = 1 / Math.max(1e-6, 1 - dz);
+	for (let c = 0; c < width; c++) {
+		const idx = Math.min(n - 1, Math.round(c / Math.max(1, width - 1) * (n - 1)));
+		const mag = Math.abs(slice[idx]);
+		out[c] = mag <= dz ? 0 : clamp((mag - dz) * invSpan, 0, 1);
+	}
+	return out;
+}
+function describeSlotPlain(slot, index, total = 32) {
+	const date = dateMedium(slot.startMs);
+	if (slot.count === 0) return `Step ${index + 1} of ${total}, ${date}: quiet period, no changes.`;
+	const latest = slot.newest;
+	const changesWord = slot.count === 1 ? "1 change" : `${slot.count} changes`;
+	const who = slot.agentCount > 0 && slot.agentCount === slot.count ? "by AI agent" : slot.agentCount > 0 ? `including ${slot.agentCount} by AI agent` : latest ? `by ${latest.author.name}` : "";
+	const subject = latest?.subject ? ` — ${latest.subject}` : "";
+	return `Step ${index + 1} of ${total}, ${date}: ${changesWord}${who ? ` ${who}` : ""}${subject}`;
+}
+function describeAgentPlain(config) {
+	const profile = activityProfile(config.activity);
+	const sig = agentAudioSignature(config);
+	const status = config.activity === "idle" ? "standing by" : `${profile.label.toLowerCase()} (${profile.note})`;
+	const task = config.task ? ` — ${config.task}` : "";
+	return `${config.name}, ${sig.timbreNote} voice, ${status}${task}`;
+}
+function describeGlancePlain(doc, slots, prs) {
+	let activeSteps = 0;
+	let totalChanges = 0;
+	let agentChanges = 0;
+	for (const s of slots) if (s.count > 0) {
+		activeSteps += 1;
+		totalChanges += s.count;
+		agentChanges += s.agentCount;
+	}
+	const stale = prs.filter((pr) => pr.stale).length;
+	const agentPart = agentChanges > 0 ? `, ${agentChanges} by AI agents` : "";
+	const prPart = prs.length > 0 ? ` ${prs.length} open item${prs.length === 1 ? "" : "s"} waiting for review${stale > 0 ? `, ${stale} older than 14 days` : ""}.` : " Nothing waiting for review.";
+	return `${doc.repo.name}: ${totalChanges} changes across ${activeSteps} of ${slots.length} time steps${agentPart}.${prPart}`;
+}
+function describeAttentionPlain(prs) {
+	if (!prs.length) return "All clear — no pull requests waiting for review.";
+	const stale = prs.filter((pr) => pr.stale).length;
+	const top = [...prs].sort((a, b) => b.tension - a.tension)[0];
+	const stalePart = stale > 0 ? `, including ${stale} older than 14 days` : "";
+	const topPart = top ? ` Highest attention: ${top.pr.title} (${Math.round(top.ageDays)} days old).` : "";
+	return `${prs.length} item${prs.length === 1 ? "" : "s"} waiting for review${stalePart}.${topPart}`;
+}
+// src/core/wavetable.ts
+function hashSeed(text) {
+	let h = 2166136261;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i);
+		h = Math.imul(h, 16777619);
+	}
+	return (h >>> 0) % 1e4 / 1e4;
+}
+/** Smooth 1D array with a 3-tap Gaussian-like kernel repeated `passes` times. */
+function smoothCurve(input, passes) {
+	let src = new Float32Array(input);
+	let dst = new Float32Array(input.length);
+	const n = input.length;
+	for (let p = 0; p < passes; p++) {
+		for (let i = 0; i < n; i++) {
+			const a = src[Math.max(0, i - 1)];
+			const b = src[i];
+			const c = src[Math.min(n - 1, i + 1)];
+			dst[i] = .25 * a + .5 * b + .25 * c;
+		}
+		const tmp = src;
+		src = dst;
+		dst = tmp;
+	}
+	return src;
+}
+/** Sample a normalized array with Catmull-Rom interpolation at `u` in [0, 1]. */
+function sampleCatmull(arr, u) {
+	const n = arr.length;
+	if (n === 0) return 0;
+	if (n === 1) return arr[0];
+	const pos = clamp(u, 0, 1) * (n - 1);
+	const i1 = Math.min(n - 2, Math.floor(pos));
+	const t = pos - i1;
+	const p0 = arr[Math.max(0, i1 - 1)];
+	const p1 = arr[i1];
+	const p2 = arr[Math.min(n - 1, i1 + 1)];
+	const p3 = arr[Math.min(n - 1, i1 + 2)];
+	const t2 = t * t;
+	const t3 = t2 * t;
+	return clamp(.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3), 0, 1);
+}
+function summarizeSlots(slots, startMs, endMs, sampleCount, smoothPasses) {
+	const raw = /* @__PURE__ */ new Float32Array(32);
+	let totalCount = 0;
+	let totalChurn = 0;
+	let mergeCount = 0;
+	let agentCount = 0;
+	let activeSlots = 0;
+	let weightedCenter = 0;
+	let weightSum = 0;
+	let peak = 0;
+	for (let k = 0; k < 32; k++) {
+		const slot = slots[k];
+		const lvl = clamp(slot.level / 15, 0, 1);
+		raw[k] = lvl;
+		if (lvl > peak) peak = lvl;
+		if (slot.count > 0) {
+			activeSlots += 1;
+			totalCount += slot.count;
+			totalChurn += slot.churn;
+			agentCount += slot.agentCount;
+			for (const c of slot.commits) if (c.merge) mergeCount += 1;
+			weightedCenter += k / 31 * (lvl + .15);
+			weightSum += lvl + .15;
+		}
+	}
+	const smoothedRaw = smoothCurve(raw, smoothPasses);
+	const env = new Float32Array(sampleCount);
+	let sumEnv = 0;
+	for (let s = 0; s < sampleCount; s++) {
+		const v = sampleCatmull(smoothedRaw, s / Math.max(1, sampleCount - 1));
+		env[s] = v;
+		sumEnv += v;
+	}
+	return {
+		env,
+		energy: clamp(.45 * (sumEnv / Math.max(1, sampleCount)) + .55 * peak, 0, 1),
+		mergeRatio: totalCount > 0 ? mergeCount / totalCount : 0,
+		agentRatio: totalCount > 0 ? agentCount / totalCount : 0,
+		density: activeSlots / 32,
+		centroid: weightSum > 0 ? weightedCenter / weightSum : .5,
+		commitCount: totalCount,
+		churn: totalChurn,
+		startMs,
+		endMs
+	};
+}
+/**
+* Build a full interpolated 3D wavetable from real Git depth slices.
+*/
+function buildWavetable(model, view, shas, ceiling, options = {}) {
+	const sliceCount = Math.max(8, Math.min(72, options.sliceCount ?? 48));
+	const sampleCount = Math.max(32, Math.min(160, options.sampleCount ?? 96));
+	const smooth = clamp(options.smooth ?? .55, 0, 1);
+	const smoothPasses = Math.round(1 + smooth * 3);
+	const rawSlices = options.fullHistory ? historyDepthSlices(model, view.span, 24) : depthSlices(model, view).slice(0, 24);
+	const seedVal = hashSeed(options.seed ?? view.query ?? view.focusRef ?? "gitwave");
+	const rawFrames = [];
+	let frontSlots = [];
+	let aggEnergy = 0;
+	let aggMerge = 0;
+	let aggAgent = 0;
+	let aggDensity = 0;
+	let totalCommits = 0;
+	for (let i = 0; i < rawSlices.length; i++) {
+		const slice = rawSlices[i];
+		const slots = buildSlots(model, slice.window, shas, ceiling);
+		if (i === 0) frontSlots = slots;
+		const frame = summarizeSlots(slots, slice.window.startMs, slice.window.endMs, sampleCount, smoothPasses);
+		rawFrames.push(frame);
+		aggEnergy += frame.energy;
+		aggMerge += frame.mergeRatio;
+		aggAgent += frame.agentRatio;
+		aggDensity += frame.density;
+		totalCommits += frame.commitCount;
+	}
+	const rawCount = Math.max(1, rawFrames.length);
+	const meanMerge = aggMerge / rawCount;
+	const meanAgent = aggAgent / rawCount;
+	const meanDensity = aggDensity / rawCount;
+	const empty = totalCommits === 0;
+	const carrier = meanMerge > .35 ? 1.8 + seedVal * .8 : meanAgent > .35 ? 3.2 + seedVal * 1.4 : 2.2 + meanDensity * 2.1 + seedVal * .7;
+	const fmRatio = meanAgent > .35 ? 3.5 : meanMerge > .35 ? 1.5 : 2 + Math.floor(seedVal * 2);
+	const fmIndex = (.35 + meanAgent * 1.25 + (1 - smooth) * .75) * (meanMerge > .45 ? .55 : 1);
+	const phaseTwist = (1.6 + meanDensity * 2.2 + seedVal * 1.1) * (meanMerge > .35 ? .75 : 1);
+	const harmonicMix = clamp(.28 + (1 - smooth) * .42 + meanAgent * .25, .15, .85);
+	const frames = [];
+	const envelopes = [];
+	const meta = [];
+	for (let f = 0; f < sliceCount; f++) {
+		const z = sliceCount > 1 ? f / (sliceCount - 1) : 0;
+		const rawPos = z * Math.max(0, rawFrames.length - 1);
+		const i0 = Math.min(rawFrames.length - 1, Math.floor(rawPos));
+		const i1 = Math.min(rawFrames.length - 1, i0 + 1);
+		const lin = rawPos - i0;
+		const frac = lin * lin * (3 - 2 * lin);
+		const a = rawFrames[i0];
+		const b = rawFrames[i1];
+		const energy = a.energy + (b.energy - a.energy) * frac;
+		const mergeRatio = a.mergeRatio + (b.mergeRatio - a.mergeRatio) * frac;
+		const agentRatio = a.agentRatio + (b.agentRatio - a.agentRatio) * frac;
+		const density = a.density + (b.density - a.density) * frac;
+		const centroid = a.centroid + (b.centroid - a.centroid) * frac;
+		const commitCount = Math.round(a.commitCount + (b.commitCount - a.commitCount) * frac);
+		const churn = Math.round(a.churn + (b.churn - a.churn) * frac);
+		const startMs = Math.round(a.startMs + (b.startMs - a.startMs) * frac);
+		const endMs = Math.round(a.endMs + (b.endMs - a.endMs) * frac);
+		const wave = new Float32Array(sampleCount);
+		const envOut = new Float32Array(sampleCount);
+		for (let s = 0; s < sampleCount; s++) {
+			const u = s / Math.max(1, sampleCount - 1);
+			const env = a.env[s] + (b.env[s] - a.env[s]) * frac;
+			envOut[s] = env;
+			if (empty || energy < .001) {
+				wave[s] = 0;
+				continue;
+			}
+			const win = Math.pow(Math.sin(Math.PI * u), .42);
+			const theta = Math.PI * 2 * u;
+			const distFromPeak = u - centroid;
+			const formant = .68 + .32 * Math.exp(-distFromPeak * distFromPeak * 7.5);
+			const modPhase = theta * fmRatio - z * phaseTwist * 1.45 + seedVal * Math.PI * 2;
+			const fm = fmIndex * (.25 + .75 * env) * Math.sin(modPhase);
+			const primary = Math.sin(theta * carrier + z * phaseTwist + fm);
+			const second = Math.sin(theta * (carrier * 2) - z * phaseTwist * 1.2 + env * 2.4);
+			const shimmer = Math.cos(theta * (carrier * 3 + 1) + z * 3.1) * (.18 + .82 * agentRatio);
+			const rawSignal = primary * (.72 + .28 * formant) + second * harmonicMix * (.28 + .72 * env) + shimmer * harmonicMix * .42 * (1 - smooth * .55);
+			const localAmp = Math.pow(clamp(env * .86 + energy * .14, 0, 1), .68);
+			const shaped = Math.tanh(rawSignal * (.95 + .35 * (1 - smooth)));
+			const ridgeLift = env * env * .18 * (1 - mergeRatio * .4);
+			wave[s] = clamp(win * (shaped * localAmp * .92 + ridgeLift), -1, 1);
+		}
+		frames.push(wave);
+		envelopes.push(envOut);
+		meta.push({
+			z,
+			energy,
+			mergeRatio,
+			agentRatio,
+			density,
+			centroid,
+			commitCount,
+			churn,
+			startMs,
+			endMs
+		});
+	}
+	return {
+		sliceCount,
+		sampleCount,
+		frames,
+		envelopes,
+		meta,
+		rawSlices,
+		frontSlots,
+		empty,
+		timbre: {
+			carrier,
+			fmRatio,
+			fmIndex,
+			phaseTwist,
+			harmonicMix
+		}
+	};
+}
+/**
+* Evaluate an interpolated wave slice at continuous depth `zNorm` in [0, 1],
+* with optional gentle real-time ambient breathing `breathPhase`.
+*/
+function sampleWavetableSlice(table, zNorm, breathPhase = 0, breathAmp = 0) {
+	const n = table.sliceCount;
+	const samples = table.sampleCount;
+	const out = new Float32Array(samples);
+	if (n === 0 || table.empty) return out;
+	const pos = clamp(zNorm, 0, 1) * (n - 1);
+	const i0 = Math.min(n - 1, Math.floor(pos));
+	const i1 = Math.min(n - 1, i0 + 1);
+	const frac = pos - i0;
+	const f0 = table.frames[i0];
+	const f1 = table.frames[i1];
+	for (let s = 0; s < samples; s++) {
+		const base = f0[s] + (f1[s] - f0[s]) * frac;
+		if (breathAmp > 0) {
+			const u = s / Math.max(1, samples - 1);
+			const win = Math.sin(Math.PI * u);
+			const ripple = Math.sin(u * Math.PI * 4 + breathPhase + zNorm * 2.5) * breathAmp * win;
+			out[s] = clamp(base * (1 + .04 * Math.sin(breathPhase)) + ripple, -1, 1);
+		} else out[s] = base;
+	}
+	return out;
+}
+// src/ui/status.ts
+/**
+* status.ts — the one polite live region and clipboard handoff.
+*
+* Copying a command is the only "action" GitWave has; it never executes.
+*/
+var clearTimer$1 = 0;
+function announce(message) {
+	const visible = document.getElementById("status");
+	const live = document.getElementById("liveStatus");
+	if (live) live.textContent = message;
+	if (visible) {
+		visible.textContent = message;
+		clearTimeout(clearTimer$1);
+		clearTimer$1 = setTimeout(() => {
+			visible.textContent = "";
+		}, 4500);
+	}
+}
+async function copyText(text, okMessage = "copied") {
+	try {
+		await navigator.clipboard.writeText(text);
+		announce(okMessage);
+		return true;
+	} catch {
+		try {
+			const field = document.createElement("textarea");
+			field.value = text;
+			field.setAttribute("readonly", "");
+			field.style.position = "fixed";
+			field.style.top = "-1000px";
+			document.body.appendChild(field);
+			field.select();
+			document.execCommand("copy");
+			field.remove();
+			announce(okMessage);
+			return true;
+		} catch {
+			announce("clipboard is not available here");
+			return false;
+		}
+	}
+}
+// src/audio/engine.js
+/**
+* engine.js — Studio-monitor-grade, 100% offline Web Audio engine for GitWave.
+*
+* Realizes `src/core/sonify.ts` with zero external libraries, zero network
+* calls, zero DC offset, and click-free envelopes. Strictly opt-in: never
+* initializes AudioContext or plays sound until an explicit user gesture.
+*
+* Default active mode is Earcon-First (`earcons`): crisp, musical state cues
+* and gentle busy cadence while an agent works, completely silent at `idle`.
+*/
+var settings = { ...DEFAULT_AUDIO_SETTINGS };
+var audioCtx = null;
+var masterBus = null;
+var masterFilter = null;
+var masterLimiter = null;
+var masterGain = null;
+var subBus = null;
+var subFilter = null;
+var busyPulseTimer = 0;
+var ambientVoice = null;
+var lastAuditionAt = 0;
+var listeners = /* @__PURE__ */ new Set();
+function emitChange() {
+	const snapshot = getAudioSettings();
+	for (const fn of listeners) try {
+		fn(snapshot);
+	} catch {}
+}
+function onAudioChange(fn) {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+}
+function getAudioSettings() {
+	return {
+		...settings,
+		active: settings.mode !== "off" && Boolean(audioCtx && audioCtx.state === "running")
+	};
+}
+function getAudioContextCtor() {
+	if (typeof window === "undefined") return null;
+	return window.AudioContext || window.webkitAudioContext || null;
+}
+function ensureGraph() {
+	if (audioCtx) {
+		if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+		return audioCtx;
+	}
+	const Ctor = getAudioContextCtor();
+	if (!Ctor) return null;
+	try {
+		audioCtx = new Ctor();
+	} catch {
+		return null;
+	}
+	masterBus = audioCtx.createGain();
+	masterBus.gain.value = 1;
+	masterFilter = audioCtx.createBiquadFilter();
+	masterFilter.type = "lowpass";
+	masterFilter.frequency.value = 9200;
+	masterFilter.Q.value = .7;
+	masterLimiter = audioCtx.createDynamicsCompressor();
+	masterLimiter.threshold.value = -10;
+	masterLimiter.knee.value = 12;
+	masterLimiter.ratio.value = 8;
+	masterLimiter.attack.value = .004;
+	masterLimiter.release.value = .12;
+	masterGain = audioCtx.createGain();
+	masterGain.gain.value = settings.gain * .28;
+	subBus = audioCtx.createGain();
+	subBus.gain.value = settings.subFeel ? .55 : 0;
+	subFilter = audioCtx.createBiquadFilter();
+	subFilter.type = "lowpass";
+	subFilter.frequency.value = 210;
+	subFilter.Q.value = .7;
+	masterBus.connect(masterFilter);
+	masterFilter.connect(masterLimiter);
+	subBus.connect(subFilter);
+	subFilter.connect(masterLimiter);
+	masterLimiter.connect(masterGain);
+	masterGain.connect(audioCtx.destination);
+	return audioCtx;
+}
+function syncMasterGains() {
+	if (!audioCtx || !masterGain || !subBus) return;
+	const now = audioCtx.currentTime;
+	const targetGain = settings.mode === "off" ? 0 : settings.gain * .28;
+	masterGain.gain.cancelScheduledValues(now);
+	masterGain.gain.setTargetAtTime(targetGain, now, .025);
+	const targetSub = settings.mode !== "off" && settings.subFeel ? .55 : 0;
+	subBus.gain.cancelScheduledValues(now);
+	subBus.gain.setTargetAtTime(targetSub, now, .03);
+}
+function makePeriodicWave(harmonics) {
+	if (!audioCtx || !harmonics) return null;
+	try {
+		return audioCtx.createPeriodicWave(harmonics.real, harmonics.imag, { disableNormalization: false });
+	} catch {
+		return null;
+	}
+}
+/**
+* Schedule one click-free tone on the Web Audio clock with optional stereo pan,
+* low-pass filter, custom PeriodicWave, and sparse Sub Feel monitor-cone pulse.
+*/
+function scheduleTone({ startTime, durationSec = .14, freqHz = 261.63, gain = .14, pan = 0, cutoffHz = 3200, wave = null, type = "sine", attackSec = .012, releaseSec = .06, detuneCents = 0, subHz = 0, subGain = 0 }) {
+	if (!audioCtx || !masterBus || settings.mode === "off") return;
+	const t0 = Math.max(audioCtx.currentTime + .002, startTime);
+	const dur = Math.max(.03, durationSec);
+	const atk = Math.min(attackSec, dur * .4);
+	const rel = Math.min(releaseSec, dur * .65);
+	const peak = clamp(gain, .001, .45);
+	const osc = audioCtx.createOscillator();
+	if (wave) osc.setPeriodicWave(wave);
+	else osc.type = type;
+	osc.frequency.setValueAtTime(clamp(freqHz, 32, 6e3), t0);
+	if (detuneCents) osc.detune.setValueAtTime(detuneCents, t0);
+	const filter = audioCtx.createBiquadFilter();
+	filter.type = "lowpass";
+	filter.frequency.setValueAtTime(clamp(cutoffHz, 260, 1e4), t0);
+	filter.Q.value = .85;
+	const env = audioCtx.createGain();
+	env.gain.setValueAtTime(1e-4, t0);
+	env.gain.linearRampToValueAtTime(peak, t0 + atk);
+	const sustainEnd = Math.max(t0 + atk + .005, t0 + dur - rel);
+	env.gain.setValueAtTime(peak, sustainEnd);
+	env.gain.exponentialRampToValueAtTime(1e-4, t0 + dur);
+	env.gain.linearRampToValueAtTime(0, t0 + dur + .012);
+	let tailNode = env;
+	if (typeof audioCtx.createStereoPanner === "function") {
+		const panner = audioCtx.createStereoPanner();
+		panner.pan.setValueAtTime(clamp(pan, -1, 1), t0);
+		env.connect(panner);
+		tailNode = panner;
+	}
+	osc.connect(filter);
+	filter.connect(env);
+	tailNode.connect(masterBus);
+	osc.start(t0);
+	osc.stop(t0 + dur + .02);
+	osc.onended = () => {
+		try {
+			osc.disconnect();
+			filter.disconnect();
+			env.disconnect();
+			if (tailNode !== env) tailNode.disconnect();
+		} catch {}
+	};
+	if (settings.subFeel && subBus && subHz >= 38 && subGain > .005) {
+		const subOsc = audioCtx.createOscillator();
+		subOsc.type = "sine";
+		subOsc.frequency.setValueAtTime(clamp(subHz, 40, 180), t0);
+		const subEnv = audioCtx.createGain();
+		const sPeak = clamp(subGain, .001, .4);
+		subEnv.gain.setValueAtTime(1e-4, t0);
+		subEnv.gain.linearRampToValueAtTime(sPeak, t0 + Math.max(.014, atk));
+		subEnv.gain.setValueAtTime(sPeak, sustainEnd);
+		subEnv.gain.exponentialRampToValueAtTime(1e-4, t0 + dur + .02);
+		subEnv.gain.linearRampToValueAtTime(0, t0 + dur + .035);
+		subOsc.connect(subEnv);
+		subEnv.connect(subBus);
+		subOsc.start(t0);
+		subOsc.stop(t0 + dur + .045);
+		subOsc.onended = () => {
+			try {
+				subOsc.disconnect();
+				subEnv.disconnect();
+			} catch {}
+		};
+	}
+}
+function stopAmbientVoice() {
+	if (!ambientVoice) return;
+	const v = ambientVoice;
+	ambientVoice = null;
+	if (!audioCtx) return;
+	const now = audioCtx.currentTime;
+	try {
+		v.gain.gain.cancelScheduledValues(now);
+		v.gain.gain.setTargetAtTime(1e-4, now, .04);
+		v.osc.stop(now + .16);
+		v.subOsc.stop(now + .16);
+	} catch {}
+}
+function syncAmbientVoice(config) {
+	if (settings.mode !== "ambient" || !audioCtx || !masterBus) {
+		stopAmbientVoice();
+		return;
+	}
+	const sig = agentAudioSignature(config);
+	const profile = activityProfile(config.activity);
+	const wave = makePeriodicWave(sig.harmonics);
+	const now = audioCtx.currentTime;
+	const targetGain = config.activity === "idle" ? .028 : .055 + profile.energy * .04;
+	if (!ambientVoice) {
+		const osc = audioCtx.createOscillator();
+		if (wave) osc.setPeriodicWave(wave);
+		osc.frequency.setValueAtTime(sig.baseHz, now);
+		const filter = audioCtx.createBiquadFilter();
+		filter.type = "lowpass";
+		filter.frequency.setValueAtTime(sig.cutoffHz * .55, now);
+		filter.Q.value = .8;
+		const gain = audioCtx.createGain();
+		gain.gain.setValueAtTime(1e-4, now);
+		gain.gain.setTargetAtTime(targetGain, now, .12);
+		const panner = typeof audioCtx.createStereoPanner === "function" ? audioCtx.createStereoPanner() : null;
+		if (panner) {
+			panner.pan.setValueAtTime(sig.pan, now);
+			osc.connect(filter);
+			filter.connect(gain);
+			gain.connect(panner);
+			panner.connect(masterBus);
+		} else {
+			osc.connect(filter);
+			filter.connect(gain);
+			gain.connect(masterBus);
+		}
+		const subOsc = audioCtx.createOscillator();
+		subOsc.type = "sine";
+		subOsc.frequency.setValueAtTime(sig.subHz, now);
+		const subGain = audioCtx.createGain();
+		subGain.gain.setValueAtTime(1e-4, now);
+		subGain.gain.setTargetAtTime(settings.subFeel && config.activity !== "idle" ? .14 : 1e-4, now, .12);
+		subOsc.connect(subGain);
+		if (subBus) subGain.connect(subBus);
+		osc.start(now);
+		subOsc.start(now);
+		ambientVoice = {
+			osc,
+			filter,
+			gain,
+			panner,
+			subOsc,
+			subGain
+		};
+		return;
+	}
+	if (wave) ambientVoice.osc.setPeriodicWave(wave);
+	ambientVoice.osc.frequency.setTargetAtTime(sig.baseHz, now, .08);
+	ambientVoice.filter.frequency.setTargetAtTime(sig.cutoffHz * .55, now, .08);
+	ambientVoice.gain.gain.setTargetAtTime(targetGain, now, .09);
+	if (ambientVoice.panner) ambientVoice.panner.pan.setTargetAtTime(sig.pan, now, .08);
+	ambientVoice.subOsc.frequency.setTargetAtTime(sig.subHz, now, .08);
+	ambientVoice.subGain.gain.setTargetAtTime(settings.subFeel && config.activity !== "idle" ? .14 : 1e-4, now, .09);
+}
+function clearBusyPulse() {
+	if (busyPulseTimer) {
+		clearInterval(busyPulseTimer);
+		busyPulseTimer = 0;
+	}
+}
+function scheduleBusyPulse(config) {
+	clearBusyPulse();
+	if (settings.mode !== "earcons" || !audioCtx) return;
+	const motif = agentActivityMotif(config.activity);
+	if (!motif.pulseIntervalMs || !motif.pulseNote) return;
+	busyPulseTimer = setInterval(() => {
+		if (settings.mode !== "earcons" || !audioCtx || ctx.agent.activity === "idle") {
+			clearBusyPulse();
+			return;
+		}
+		const sig = agentAudioSignature(ctx.agent);
+		const wave = makePeriodicWave(sig.harmonics);
+		const p = agentActivityMotif(ctx.agent.activity).pulseNote;
+		if (!p) return;
+		scheduleTone({
+			startTime: audioCtx.currentTime + .005,
+			durationSec: p.durationSec,
+			freqHz: sig.baseHz * p.ratio,
+			gain: p.gain,
+			pan: clamp(sig.pan + p.pan * .4, -.8, .8),
+			cutoffHz: sig.cutoffHz * .72,
+			wave,
+			subHz: sig.subHz,
+			subGain: .09
+		});
+	}, motif.pulseIntervalMs);
+}
+function setAudioSettings(patch, opts = {}) {
+	const prev = settings;
+	settings = normalizeAudioPatch(settings, patch);
+	if (settings.mode !== "off") ensureGraph();
+	else {
+		clearBusyPulse();
+		stopAmbientVoice();
+		cancelSpeech();
+	}
+	syncMasterGains();
+	if (settings.mode === "ambient") {
+		clearBusyPulse();
+		syncAmbientVoice(ctx.agent);
+	} else if (settings.mode === "earcons") {
+		stopAmbientVoice();
+		scheduleBusyPulse(ctx.agent);
+	}
+	if (prev.mode === "off" && settings.mode !== "off" && !opts.silent && audioCtx) {
+		const now = audioCtx.currentTime;
+		scheduleTone({
+			startTime: now + .01,
+			durationSec: .14,
+			freqHz: 261.63,
+			gain: .11,
+			pan: -.2,
+			cutoffHz: 2800
+		});
+		scheduleTone({
+			startTime: now + .09,
+			durationSec: .2,
+			freqHz: 392,
+			gain: .12,
+			pan: .2,
+			cutoffHz: 3200
+		});
+	}
+	emitChange();
+	return getAudioSettings();
+}
+function toggleAudio() {
+	if (settings.mode === "off") {
+		const next = setAudioSettings({ mode: "earcons" });
+		announce("sound on — earcon-first mode. Press G to hear the repository, M to mute.");
+		return next;
+	}
+	return panicMute();
+}
+function panicMute() {
+	cancelSpeech();
+	const next = setAudioSettings({ mode: "off" }, { silent: true });
+	announce("sound muted");
+	return next;
+}
+function activeWavetableHarmonics() {
+	if (!ctx.model || !ctx.view || !ctx.metric) return null;
+	try {
+		const table = buildWavetable(ctx.model, ctx.view, ctx.metric.shas, ctx.metric.ceiling, {
+			sliceCount: 8,
+			sampleCount: 64,
+			smooth: ctx.stageParams?.smooth ?? .52,
+			seed: ctx.view.query || ctx.view.focusRef || "gitwave"
+		});
+		if (!table.frames.length) return null;
+		return sliceToHarmonics(table.frames[0], 20);
+	} catch {
+		return null;
+	}
+}
+function slotHasRelease(slot) {
+	if (!ctx.doc?.tags?.length) return false;
+	for (const tag of ctx.doc.tags) {
+		const t = Date.parse(tag.time);
+		if (Number.isFinite(t) && t >= slot.startMs && t < slot.endMs) return true;
+	}
+	return false;
+}
+function playSlotGrain(slot, index, total = 32) {
+	if (settings.mode === "off" || !slot) return;
+	if (!ensureGraph() || !audioCtx) return;
+	const cue = slotAcousticCue(slot, index, total, slotHasRelease(slot), ctx.prs.reduce((acc, pr) => Math.max(acc, pr.tension), 0));
+	const harmonics = activeWavetableHarmonics();
+	const wave = harmonics ? makePeriodicWave(harmonics) : null;
+	const now = audioCtx.currentTime;
+	scheduleTone({
+		startTime: now + .004,
+		durationSec: cue.durationSec,
+		freqHz: cue.freqHz,
+		gain: cue.gain,
+		pan: cue.pan,
+		cutoffHz: cue.cutoffHz,
+		wave: cue.empty ? null : wave,
+		type: "sine",
+		subHz: cue.subHz,
+		subGain: cue.subGain
+	});
+	if (cue.isMerge && !cue.empty) scheduleTone({
+		startTime: now + .012,
+		durationSec: cue.durationSec * 1.15,
+		freqHz: cue.freqHz * 1.4983,
+		gain: cue.gain * .55,
+		pan: clamp(cue.pan + .08, -.85, .85),
+		cutoffHz: cue.cutoffHz,
+		wave
+	});
+	if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
+		startTime: now + .016,
+		durationSec: cue.durationSec * 1.1,
+		freqHz: cue.freqHz * 2,
+		gain: cue.gain * (.28 + cue.agentShimmer * .24),
+		pan: clamp(cue.pan - .1, -.85, .85),
+		cutoffHz: Math.min(6200, cue.cutoffHz + 1200),
+		type: "sine"
+	});
+	if (cue.hasRelease) scheduleTone({
+		startTime: now + .01,
+		durationSec: .28,
+		freqHz: 1046.5,
+		gain: .12,
+		pan: cue.pan,
+		cutoffHz: 5400,
+		type: "sine"
+	});
+}
+function playAudioGlance(opts = {}) {
+	if (!ctx.doc || !ctx.window || !ctx.slots?.length) return null;
+	if (settings.mode === "off" && opts.autoEnable !== false) setAudioSettings({ mode: "earcons" }, { silent: true });
+	if (!ensureGraph() || !audioCtx) return null;
+	const durationSec = typeof opts.durationSec === "number" ? opts.durationSec : 1.6;
+	const plan = buildAudioGlancePlan(ctx.slots, ctx.doc.tags, ctx.window, ctx.prs, durationSec);
+	const harmonics = activeWavetableHarmonics();
+	const wave = harmonics ? makePeriodicWave(harmonics) : null;
+	const t0 = audioCtx.currentTime + .03;
+	for (const ev of plan) if (ev.kind === "slot" && ev.cue) {
+		const cue = ev.cue;
+		scheduleTone({
+			startTime: t0 + ev.offsetSec,
+			durationSec: ev.durationSec,
+			freqHz: cue.freqHz,
+			gain: ev.gain,
+			pan: cue.pan,
+			cutoffHz: cue.cutoffHz,
+			wave: cue.empty ? null : wave,
+			type: "sine",
+			attackSec: .009,
+			releaseSec: Math.min(.055, ev.durationSec * .55),
+			subHz: ev.subHz ?? 0,
+			subGain: ev.subGain ?? 0
+		});
+		if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
+			startTime: t0 + ev.offsetSec + .008,
+			durationSec: ev.durationSec * .9,
+			freqHz: cue.freqHz * 2,
+			gain: ev.gain * (.25 + cue.agentShimmer * .2),
+			pan: cue.pan,
+			cutoffHz: 5800,
+			type: "sine"
+		});
+	} else if (ev.kind === "release") scheduleTone({
+		startTime: t0 + ev.offsetSec,
+		durationSec: ev.durationSec,
+		freqHz: ev.freqHz ?? 1046.5,
+		gain: ev.gain,
+		pan: ev.pan,
+		cutoffHz: 6e3,
+		type: "sine"
+	});
+	else if (ev.kind === "tension") {
+		const root = ev.freqHz ?? 261.63;
+		scheduleTone({
+			startTime: t0 + ev.offsetSec,
+			durationSec: ev.durationSec,
+			freqHz: root,
+			gain: ev.gain,
+			pan: -.25,
+			cutoffHz: 2200,
+			type: "triangle",
+			subHz: ev.subHz ?? 58,
+			subGain: ev.subGain ?? .14
+		});
+		scheduleTone({
+			startTime: t0 + ev.offsetSec,
+			durationSec: ev.durationSec,
+			freqHz: root * 1.4983,
+			detuneCents: 9,
+			gain: ev.gain * .72,
+			pan: .25,
+			cutoffHz: 2400,
+			type: "sine"
+		});
+	}
+	const summary = describeGlancePlain(ctx.doc, ctx.slots, ctx.prs);
+	announce(summary);
+	if (settings.speech || opts.speak) speakPlain(summary);
+	return {
+		events: plan.length,
+		durationSec,
+		summary
+	};
+}
+function auditionAgent(config = ctx.agent, opts = {}) {
+	if (!config) return;
+	if (settings.mode === "off") {
+		if (opts.autoEnable) setAudioSettings({ mode: "earcons" }, { silent: true });
+		else return;
+	}
+	if (!ensureGraph() || !audioCtx) return;
+	const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+	if (opts.throttleMs && nowMs - lastAuditionAt < opts.throttleMs) return;
+	lastAuditionAt = nowMs;
+	const sig = agentAudioSignature(config);
+	const wave = makePeriodicWave(sig.harmonics);
+	const motif = agentActivityMotif(config.activity);
+	const t0 = audioCtx.currentTime + .008;
+	if (opts.short) {
+		scheduleTone({
+			startTime: t0,
+			durationSec: .2,
+			freqHz: sig.baseHz,
+			gain: .14,
+			pan: sig.pan,
+			cutoffHz: sig.cutoffHz,
+			wave,
+			subHz: sig.subHz,
+			subGain: .16
+		});
+		return;
+	}
+	for (const note of motif.notes) scheduleTone({
+		startTime: t0 + note.offsetSec,
+		durationSec: note.durationSec,
+		freqHz: sig.baseHz * note.ratio,
+		gain: note.gain,
+		pan: clamp(sig.pan + note.pan * .55, -.85, .85),
+		cutoffHz: sig.cutoffHz,
+		wave,
+		subHz: sig.subHz,
+		subGain: .14
+	});
+	if (opts.announce) {
+		const line = describeAgentPlain(config);
+		announce(line);
+		if (settings.speech) speakPlain(line);
+	}
+}
+function notifyAgentChange(prevAgent, nextAgent) {
+	if (!nextAgent) return;
+	if (settings.mode === "off") return;
+	if (!ensureGraph() || !audioCtx) return;
+	const activityChanged = !prevAgent || prevAgent.activity !== nextAgent.activity;
+	const formulaChanged = !prevAgent || prevAgent.formula !== nextAgent.formula;
+	if (settings.mode === "ambient") syncAmbientVoice(nextAgent);
+	if (activityChanged) {
+		auditionAgent(nextAgent);
+		scheduleBusyPulse(nextAgent);
+	} else if (formulaChanged) auditionAgent(nextAgent, { short: true });
+}
+function playGestureCue(id, detail = "") {
+	if (settings.mode === "off") return;
+	if (!ensureGraph() || !audioCtx) return;
+	const durMs = gestureDuration(id);
+	const durSec = Math.min(2, Math.max(.55, durMs / 1600));
+	const steps = 5;
+	const stepSec = durSec / steps;
+	const sig = agentAudioSignature(ctx.agent);
+	const wave = makePeriodicWave(sig.harmonics);
+	const t0 = audioCtx.currentTime + .01;
+	for (let i = 0; i < steps; i++) {
+		const env = gestureAcousticEnvelope(gesturePose(id, (i + .5) / steps * durMs, detail));
+		if (!env.active) continue;
+		if (env.spread > .18) {
+			scheduleTone({
+				startTime: t0 + i * stepSec,
+				durationSec: stepSec * 1.25,
+				freqHz: sig.baseHz * env.pitchMult * .94,
+				gain: env.gain * .65,
+				pan: -env.spread,
+				cutoffHz: env.cutoffHz,
+				wave,
+				subHz: env.subHz,
+				subGain: env.subGain * .6
+			});
+			scheduleTone({
+				startTime: t0 + i * stepSec,
+				durationSec: stepSec * 1.25,
+				freqHz: sig.baseHz * env.pitchMult * 1.06,
+				gain: env.gain * .65,
+				pan: env.spread,
+				cutoffHz: env.cutoffHz,
+				wave
+			});
+		} else scheduleTone({
+			startTime: t0 + i * stepSec,
+			durationSec: stepSec * 1.25,
+			freqHz: sig.baseHz * env.pitchMult,
+			gain: env.gain,
+			pan: 0,
+			cutoffHz: env.cutoffHz,
+			wave,
+			subHz: env.subHz,
+			subGain: env.subGain
+		});
+		if (env.beaconGain > .08 && i === 3) scheduleTone({
+			startTime: t0 + i * stepSec + .02,
+			durationSec: .24,
+			freqHz: env.beaconHz,
+			gain: env.beaconGain,
+			pan: 0,
+			cutoffHz: 5200,
+			type: "sine"
+		});
+	}
+}
+function playDiffStepCue(adds, dels) {
+	if (settings.mode === "off") return;
+	if (!ensureGraph() || !audioCtx) return;
+	const cue = diffCueFromCounts(adds, dels);
+	const t0 = audioCtx.currentTime + .005;
+	if (cue.delGain > 0) scheduleTone({
+		startTime: t0,
+		durationSec: .13,
+		freqHz: cue.delHz,
+		gain: cue.delGain,
+		pan: cue.delPan,
+		cutoffHz: 2100,
+		type: "triangle",
+		subHz: 55,
+		subGain: .11
+	});
+	if (cue.addGain > 0) scheduleTone({
+		startTime: t0 + (cue.delGain > 0 ? .06 : 0),
+		durationSec: .16,
+		freqHz: cue.addHz,
+		gain: cue.addGain,
+		pan: cue.addPan,
+		cutoffHz: 3800,
+		type: "sine",
+		subHz: 82,
+		subGain: .11
+	});
+}
+function speechAvailable() {
+	return typeof window !== "undefined" && typeof window.speechSynthesis !== "undefined";
+}
+function cancelSpeech() {
+	if (!speechAvailable()) return;
+	try {
+		window.speechSynthesis.cancel();
+	} catch {}
+}
+function speakPlain(text) {
+	if (!speechAvailable() || !text) return false;
+	try {
+		window.speechSynthesis.cancel();
+		const utter = new SpeechSynthesisUtterance(String(text));
+		utter.rate = 1.02;
+		utter.pitch = 1;
+		utter.volume = clamp(settings.gain + .25, .2, 1);
+		window.speechSynthesis.speak(utter);
+		return true;
+	} catch {
+		return false;
+	}
+}
+// src/ui/dom.js
+function el$1(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text !== void 0) node.textContent = text;
+	return node;
+}
+function clear(node) {
+	while (node.firstChild) node.removeChild(node.firstChild);
+}
+function shortSha(sha, length = 7) {
+	return String(sha || "").slice(0, length);
+}
+// src/ui/audio-ui.js
+/**
+* audio-ui.js — Header sound trigger and compact studio Audio Popover.
+*
+* Strictly zero-network, zero-innerHTML, theme tokens only. Never autoplays;
+* audio unlocks only when the user chooses a mode or clicks Hear Repo / Agent.
+*/
+var menuOpen = false;
+function closeAudioMenu() {
+	if (!menuOpen) return;
+	menuOpen = false;
+	const menu = document.getElementById("audioMenu");
+	const btn = document.getElementById("audioBtn");
+	if (menu) menu.hidden = true;
+	if (btn) btn.setAttribute("aria-expanded", "false");
+}
+function openAudioMenu() {
+	menuOpen = true;
+	renderAudioMenu();
+	const menu = document.getElementById("audioMenu");
+	const btn = document.getElementById("audioBtn");
+	if (menu) menu.hidden = false;
+	if (btn) btn.setAttribute("aria-expanded", "true");
+}
+function toggleAudioMenu() {
+	if (menuOpen) closeAudioMenu();
+	else openAudioMenu();
+}
+function syncAudioButton() {
+	const btn = document.getElementById("audioBtn");
+	const label = document.getElementById("audioBtnLabel");
+	const st = getAudioSettings();
+	const on = st.mode !== "off";
+	if (btn) {
+		btn.setAttribute("aria-pressed", on ? "true" : "false");
+		btn.classList.toggle("is-on", on);
+		btn.classList.toggle("is-ambient", st.mode === "ambient");
+		btn.setAttribute("aria-label", on ? `Sound on (${st.mode} mode). Open audio controls, or press M to mute, G to hear the repository.` : "Sound off. Open audio controls, or press M to turn on earcon-first sound, G to hear the repository.");
+	}
+	if (label) label.textContent = st.mode === "ambient" ? "ambient" : st.mode === "earcons" ? "earcons" : "sound";
+}
+function renderAudioMenu() {
+	const host = document.getElementById("audioMenu");
+	if (!host) return;
+	syncAudioButton();
+	if (!menuOpen) {
+		host.hidden = true;
+		return;
+	}
+	const st = getAudioSettings();
+	clear(host);
+	const head = el$1("div", "am-head");
+	head.appendChild(el$1("span", "am-title", "AUDIO & EYES-FREE"));
+	const closeBtn = document.createElement("button");
+	closeBtn.type = "button";
+	closeBtn.className = "ap-ico-btn";
+	closeBtn.textContent = "×";
+	closeBtn.setAttribute("aria-label", "Close audio menu");
+	closeBtn.addEventListener("click", closeAudioMenu);
+	head.appendChild(closeBtn);
+	host.appendChild(head);
+	const modeBlock = el$1("div", "am-block");
+	modeBlock.appendChild(el$1("span", "am-label", "mode"));
+	const modeGroup = el$1("div", "am-seg");
+	for (const m of [
+		{
+			id: "off",
+			label: "off",
+			tip: "Muted — silent startup default (M)"
+		},
+		{
+			id: "earcons",
+			label: "earcons",
+			tip: "Recommended: crisp state cues, silent at idle"
+		},
+		{
+			id: "ambient",
+			label: "ambient",
+			tip: "Soft continuous Agent Oscillator synth voice"
+		}
+	]) {
+		const b = document.createElement("button");
+		b.type = "button";
+		b.className = st.mode === m.id ? "am-seg-btn is-active" : "am-seg-btn";
+		b.textContent = m.label;
+		b.title = m.tip;
+		b.setAttribute("aria-pressed", st.mode === m.id ? "true" : "false");
+		b.addEventListener("click", () => {
+			setAudioSettings({ mode: m.id });
+			announce(m.id === "off" ? "sound muted" : m.id === "earcons" ? "earcon-first sound enabled — silent at idle" : "ambient agent oscillator sound enabled");
+			renderAudioMenu();
+		});
+		modeGroup.appendChild(b);
+	}
+	modeBlock.appendChild(modeGroup);
+	host.appendChild(modeBlock);
+	const actionRow = el$1("div", "am-actions");
+	const glanceBtn = document.createElement("button");
+	glanceBtn.type = "button";
+	glanceBtn.className = "op op-xs am-primary-btn";
+	glanceBtn.textContent = "▶ hear repo (G)";
+	glanceBtn.title = "1.6s stereo sweep of the active timeline: Left = past, Right = present";
+	glanceBtn.addEventListener("click", () => {
+		playAudioGlance({ autoEnable: true });
+		renderAudioMenu();
+	});
+	const agentBtn = document.createElement("button");
+	agentBtn.type = "button";
+	agentBtn.className = "op op-xs";
+	agentBtn.textContent = "▶ hear agent";
+	agentBtn.title = "Audition the Agent Oscillator's current waveform formula & activity";
+	agentBtn.addEventListener("click", () => {
+		auditionAgent(ctx.agent, {
+			autoEnable: true,
+			announce: true
+		});
+		renderAudioMenu();
+	});
+	actionRow.appendChild(glanceBtn);
+	actionRow.appendChild(agentBtn);
+	host.appendChild(actionRow);
+	const volBlock = el$1("label", "am-slider-row");
+	const volTop = el$1("span", "am-slider-top");
+	volTop.appendChild(el$1("span", "am-label", "level"));
+	const volReadout = el$1("code", "am-val", `${Math.round(st.gain * 100)}%`);
+	volTop.appendChild(volReadout);
+	volBlock.appendChild(volTop);
+	const volSlider = document.createElement("input");
+	volSlider.type = "range";
+	volSlider.min = "0";
+	volSlider.max = "100";
+	volSlider.step = "1";
+	volSlider.value = String(Math.round(st.gain * 100));
+	volSlider.setAttribute("aria-label", "Master audio level");
+	volSlider.addEventListener("input", () => {
+		const pct = Number(volSlider.value);
+		volReadout.textContent = `${pct}%`;
+		setAudioSettings({ gain: pct / 100 }, { silent: true });
+	});
+	volBlock.appendChild(volSlider);
+	host.appendChild(volBlock);
+	const toggleRow = el$1("div", "am-toggles");
+	const subBtn = document.createElement("button");
+	subBtn.type = "button";
+	subBtn.className = st.subFeel ? "am-toggle is-active" : "am-toggle";
+	subBtn.setAttribute("aria-pressed", st.subFeel ? "true" : "false");
+	subBtn.title = "Add clean 45–160 Hz monitor-cone tactile reinforcement gated by active signal";
+	subBtn.appendChild(el$1("span", "am-toggle-title", "Sub Feel (45–160 Hz)"));
+	subBtn.appendChild(el$1("span", "am-toggle-sub", st.subFeel ? "on" : "off"));
+	subBtn.addEventListener("click", () => {
+		const next = !getAudioSettings().subFeel;
+		setAudioSettings({ subFeel: next }, { silent: true });
+		announce(next ? "sub feel monitor-cone layer on" : "sub feel layer off");
+		renderAudioMenu();
+	});
+	toggleRow.appendChild(subBtn);
+	if (speechAvailable()) {
+		const speechBtn = document.createElement("button");
+		speechBtn.type = "button";
+		speechBtn.className = st.speech ? "am-toggle is-active" : "am-toggle";
+		speechBtn.setAttribute("aria-pressed", st.speech ? "true" : "false");
+		speechBtn.title = "Use offline browser speech for Hear Repo and Welcome Tour narration";
+		speechBtn.appendChild(el$1("span", "am-toggle-title", "Voice Cues"));
+		speechBtn.appendChild(el$1("span", "am-toggle-sub", st.speech ? "on" : "off"));
+		speechBtn.addEventListener("click", () => {
+			const next = !getAudioSettings().speech;
+			setAudioSettings({ speech: next }, { silent: true });
+			announce(next ? "offline voice cues on" : "offline voice cues off");
+			renderAudioMenu();
+		});
+		toggleRow.appendChild(speechBtn);
+	}
+	host.appendChild(toggleRow);
+	const legend = el$1("p", "am-legend", "Left → Right is Past → Present. Higher pitch means more activity. Shimmer marks AI agent work. Press M to mute anytime.");
+	host.appendChild(legend);
+}
+function initAudioUi() {
+	const btn = document.getElementById("audioBtn");
+	if (btn) btn.addEventListener("click", (event) => {
+		event.stopPropagation();
+		toggleAudioMenu();
+	});
+	document.addEventListener("click", (event) => {
+		if (!menuOpen) return;
+		const target = event.target;
+		if (target instanceof Element && (target.closest("#audioMenu") || target.closest("#audioBtn"))) return;
+		closeAudioMenu();
+	});
+	onAudioChange(() => {
+		syncAudioButton();
+		if (menuOpen) renderAudioMenu();
+	});
+	syncAudioButton();
 }
 var THEMES = {
 	signal: {
@@ -6774,282 +8548,6 @@ function evalSpline(sp, x) {
 	const t3 = t2 * t;
 	return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h[i] * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h[i] * m[i + 1];
 }
-// src/core/wavetable.ts
-function hashSeed(text) {
-	let h = 2166136261;
-	for (let i = 0; i < text.length; i++) {
-		h ^= text.charCodeAt(i);
-		h = Math.imul(h, 16777619);
-	}
-	return (h >>> 0) % 1e4 / 1e4;
-}
-/** Smooth 1D array with a 3-tap Gaussian-like kernel repeated `passes` times. */
-function smoothCurve(input, passes) {
-	let src = new Float32Array(input);
-	let dst = new Float32Array(input.length);
-	const n = input.length;
-	for (let p = 0; p < passes; p++) {
-		for (let i = 0; i < n; i++) {
-			const a = src[Math.max(0, i - 1)];
-			const b = src[i];
-			const c = src[Math.min(n - 1, i + 1)];
-			dst[i] = .25 * a + .5 * b + .25 * c;
-		}
-		const tmp = src;
-		src = dst;
-		dst = tmp;
-	}
-	return src;
-}
-/** Sample a normalized array with Catmull-Rom interpolation at `u` in [0, 1]. */
-function sampleCatmull(arr, u) {
-	const n = arr.length;
-	if (n === 0) return 0;
-	if (n === 1) return arr[0];
-	const pos = clamp(u, 0, 1) * (n - 1);
-	const i1 = Math.min(n - 2, Math.floor(pos));
-	const t = pos - i1;
-	const p0 = arr[Math.max(0, i1 - 1)];
-	const p1 = arr[i1];
-	const p2 = arr[Math.min(n - 1, i1 + 1)];
-	const p3 = arr[Math.min(n - 1, i1 + 2)];
-	const t2 = t * t;
-	const t3 = t2 * t;
-	return clamp(.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3), 0, 1);
-}
-function summarizeSlots(slots, startMs, endMs, sampleCount, smoothPasses) {
-	const raw = /* @__PURE__ */ new Float32Array(32);
-	let totalCount = 0;
-	let totalChurn = 0;
-	let mergeCount = 0;
-	let agentCount = 0;
-	let activeSlots = 0;
-	let weightedCenter = 0;
-	let weightSum = 0;
-	let peak = 0;
-	for (let k = 0; k < 32; k++) {
-		const slot = slots[k];
-		const lvl = clamp(slot.level / 15, 0, 1);
-		raw[k] = lvl;
-		if (lvl > peak) peak = lvl;
-		if (slot.count > 0) {
-			activeSlots += 1;
-			totalCount += slot.count;
-			totalChurn += slot.churn;
-			agentCount += slot.agentCount;
-			for (const c of slot.commits) if (c.merge) mergeCount += 1;
-			weightedCenter += k / 31 * (lvl + .15);
-			weightSum += lvl + .15;
-		}
-	}
-	const smoothedRaw = smoothCurve(raw, smoothPasses);
-	const env = new Float32Array(sampleCount);
-	let sumEnv = 0;
-	for (let s = 0; s < sampleCount; s++) {
-		const v = sampleCatmull(smoothedRaw, s / Math.max(1, sampleCount - 1));
-		env[s] = v;
-		sumEnv += v;
-	}
-	return {
-		env,
-		energy: clamp(.45 * (sumEnv / Math.max(1, sampleCount)) + .55 * peak, 0, 1),
-		mergeRatio: totalCount > 0 ? mergeCount / totalCount : 0,
-		agentRatio: totalCount > 0 ? agentCount / totalCount : 0,
-		density: activeSlots / 32,
-		centroid: weightSum > 0 ? weightedCenter / weightSum : .5,
-		commitCount: totalCount,
-		churn: totalChurn,
-		startMs,
-		endMs
-	};
-}
-/**
-* Build a full interpolated 3D wavetable from real Git depth slices.
-*/
-function buildWavetable(model, view, shas, ceiling, options = {}) {
-	const sliceCount = Math.max(8, Math.min(72, options.sliceCount ?? 48));
-	const sampleCount = Math.max(32, Math.min(160, options.sampleCount ?? 96));
-	const smooth = clamp(options.smooth ?? .55, 0, 1);
-	const smoothPasses = Math.round(1 + smooth * 3);
-	const rawSlices = options.fullHistory ? historyDepthSlices(model, view.span, 24) : depthSlices(model, view).slice(0, 24);
-	const seedVal = hashSeed(options.seed ?? view.query ?? view.focusRef ?? "gitwave");
-	const rawFrames = [];
-	let frontSlots = [];
-	let aggEnergy = 0;
-	let aggMerge = 0;
-	let aggAgent = 0;
-	let aggDensity = 0;
-	let totalCommits = 0;
-	for (let i = 0; i < rawSlices.length; i++) {
-		const slice = rawSlices[i];
-		const slots = buildSlots(model, slice.window, shas, ceiling);
-		if (i === 0) frontSlots = slots;
-		const frame = summarizeSlots(slots, slice.window.startMs, slice.window.endMs, sampleCount, smoothPasses);
-		rawFrames.push(frame);
-		aggEnergy += frame.energy;
-		aggMerge += frame.mergeRatio;
-		aggAgent += frame.agentRatio;
-		aggDensity += frame.density;
-		totalCommits += frame.commitCount;
-	}
-	const rawCount = Math.max(1, rawFrames.length);
-	const meanMerge = aggMerge / rawCount;
-	const meanAgent = aggAgent / rawCount;
-	const meanDensity = aggDensity / rawCount;
-	const empty = totalCommits === 0;
-	const carrier = meanMerge > .35 ? 1.8 + seedVal * .8 : meanAgent > .35 ? 3.2 + seedVal * 1.4 : 2.2 + meanDensity * 2.1 + seedVal * .7;
-	const fmRatio = meanAgent > .35 ? 3.5 : meanMerge > .35 ? 1.5 : 2 + Math.floor(seedVal * 2);
-	const fmIndex = (.35 + meanAgent * 1.25 + (1 - smooth) * .75) * (meanMerge > .45 ? .55 : 1);
-	const phaseTwist = (1.6 + meanDensity * 2.2 + seedVal * 1.1) * (meanMerge > .35 ? .75 : 1);
-	const harmonicMix = clamp(.28 + (1 - smooth) * .42 + meanAgent * .25, .15, .85);
-	const frames = [];
-	const envelopes = [];
-	const meta = [];
-	for (let f = 0; f < sliceCount; f++) {
-		const z = sliceCount > 1 ? f / (sliceCount - 1) : 0;
-		const rawPos = z * Math.max(0, rawFrames.length - 1);
-		const i0 = Math.min(rawFrames.length - 1, Math.floor(rawPos));
-		const i1 = Math.min(rawFrames.length - 1, i0 + 1);
-		const lin = rawPos - i0;
-		const frac = lin * lin * (3 - 2 * lin);
-		const a = rawFrames[i0];
-		const b = rawFrames[i1];
-		const energy = a.energy + (b.energy - a.energy) * frac;
-		const mergeRatio = a.mergeRatio + (b.mergeRatio - a.mergeRatio) * frac;
-		const agentRatio = a.agentRatio + (b.agentRatio - a.agentRatio) * frac;
-		const density = a.density + (b.density - a.density) * frac;
-		const centroid = a.centroid + (b.centroid - a.centroid) * frac;
-		const commitCount = Math.round(a.commitCount + (b.commitCount - a.commitCount) * frac);
-		const churn = Math.round(a.churn + (b.churn - a.churn) * frac);
-		const startMs = Math.round(a.startMs + (b.startMs - a.startMs) * frac);
-		const endMs = Math.round(a.endMs + (b.endMs - a.endMs) * frac);
-		const wave = new Float32Array(sampleCount);
-		const envOut = new Float32Array(sampleCount);
-		for (let s = 0; s < sampleCount; s++) {
-			const u = s / Math.max(1, sampleCount - 1);
-			const env = a.env[s] + (b.env[s] - a.env[s]) * frac;
-			envOut[s] = env;
-			if (empty || energy < .001) {
-				wave[s] = 0;
-				continue;
-			}
-			const win = Math.pow(Math.sin(Math.PI * u), .42);
-			const theta = Math.PI * 2 * u;
-			const distFromPeak = u - centroid;
-			const formant = .68 + .32 * Math.exp(-distFromPeak * distFromPeak * 7.5);
-			const modPhase = theta * fmRatio - z * phaseTwist * 1.45 + seedVal * Math.PI * 2;
-			const fm = fmIndex * (.25 + .75 * env) * Math.sin(modPhase);
-			const primary = Math.sin(theta * carrier + z * phaseTwist + fm);
-			const second = Math.sin(theta * (carrier * 2) - z * phaseTwist * 1.2 + env * 2.4);
-			const shimmer = Math.cos(theta * (carrier * 3 + 1) + z * 3.1) * (.18 + .82 * agentRatio);
-			const rawSignal = primary * (.72 + .28 * formant) + second * harmonicMix * (.28 + .72 * env) + shimmer * harmonicMix * .42 * (1 - smooth * .55);
-			const localAmp = Math.pow(clamp(env * .86 + energy * .14, 0, 1), .68);
-			const shaped = Math.tanh(rawSignal * (.95 + .35 * (1 - smooth)));
-			const ridgeLift = env * env * .18 * (1 - mergeRatio * .4);
-			wave[s] = clamp(win * (shaped * localAmp * .92 + ridgeLift), -1, 1);
-		}
-		frames.push(wave);
-		envelopes.push(envOut);
-		meta.push({
-			z,
-			energy,
-			mergeRatio,
-			agentRatio,
-			density,
-			centroid,
-			commitCount,
-			churn,
-			startMs,
-			endMs
-		});
-	}
-	return {
-		sliceCount,
-		sampleCount,
-		frames,
-		envelopes,
-		meta,
-		rawSlices,
-		frontSlots,
-		empty,
-		timbre: {
-			carrier,
-			fmRatio,
-			fmIndex,
-			phaseTwist,
-			harmonicMix
-		}
-	};
-}
-/**
-* Evaluate an interpolated wave slice at continuous depth `zNorm` in [0, 1],
-* with optional gentle real-time ambient breathing `breathPhase`.
-*/
-function sampleWavetableSlice(table, zNorm, breathPhase = 0, breathAmp = 0) {
-	const n = table.sliceCount;
-	const samples = table.sampleCount;
-	const out = new Float32Array(samples);
-	if (n === 0 || table.empty) return out;
-	const pos = clamp(zNorm, 0, 1) * (n - 1);
-	const i0 = Math.min(n - 1, Math.floor(pos));
-	const i1 = Math.min(n - 1, i0 + 1);
-	const frac = pos - i0;
-	const f0 = table.frames[i0];
-	const f1 = table.frames[i1];
-	for (let s = 0; s < samples; s++) {
-		const base = f0[s] + (f1[s] - f0[s]) * frac;
-		if (breathAmp > 0) {
-			const u = s / Math.max(1, samples - 1);
-			const win = Math.sin(Math.PI * u);
-			const ripple = Math.sin(u * Math.PI * 4 + breathPhase + zNorm * 2.5) * breathAmp * win;
-			out[s] = clamp(base * (1 + .04 * Math.sin(breathPhase)) + ripple, -1, 1);
-		} else out[s] = base;
-	}
-	return out;
-}
-// src/ui/status.ts
-/**
-* status.ts — the one polite live region and clipboard handoff.
-*
-* Copying a command is the only "action" GitWave has; it never executes.
-*/
-var clearTimer$1 = 0;
-function announce(message) {
-	const visible = document.getElementById("status");
-	const live = document.getElementById("liveStatus");
-	if (live) live.textContent = message;
-	if (visible) {
-		visible.textContent = message;
-		clearTimeout(clearTimer$1);
-		clearTimer$1 = setTimeout(() => {
-			visible.textContent = "";
-		}, 4500);
-	}
-}
-async function copyText(text, okMessage = "copied") {
-	try {
-		await navigator.clipboard.writeText(text);
-		announce(okMessage);
-		return true;
-	} catch {
-		try {
-			const field = document.createElement("textarea");
-			field.value = text;
-			field.setAttribute("readonly", "");
-			field.style.position = "fixed";
-			field.style.top = "-1000px";
-			document.body.appendChild(field);
-			field.select();
-			document.execCommand("copy");
-			field.remove();
-			announce(okMessage);
-			return true;
-		} catch {
-			announce("clipboard is not available here");
-			return false;
-		}
-	}
-}
 // src/ui/caption.js
 /**
 * caption.js — the stage chyron: what Git verb is playing, and where it is.
@@ -7059,7 +8557,7 @@ async function copyText(text, okMessage = "copied") {
 * changes so a polite live region never chatters at 60 fps.
 */
 var lastKey = "";
-function el$1(id) {
+function el(id) {
 	return document.getElementById(id);
 }
 /**
@@ -7067,7 +8565,7 @@ function el$1(id) {
 * 3D frame; it touches the DOM only when the phase, tone or width changes.
 */
 function renderStageCaption(pose = currentGesturePose()) {
-	const node = el$1("stageCaption");
+	const node = el("stageCaption");
 	if (!node) return;
 	if (!pose || pose.done) {
 		if (!node.hidden) node.hidden = true;
@@ -7079,31 +8577,18 @@ function renderStageCaption(pose = currentGesturePose()) {
 	const key = `${pose.id}|${pose.phase}|${pose.detail}`;
 	if (key !== lastKey) {
 		lastKey = key;
-		const verb = el$1("stageCaptionVerb");
-		const detail = el$1("stageCaptionDetail");
+		const verb = el("stageCaptionVerb");
+		const detail = el("stageCaptionDetail");
 		if (verb) verb.textContent = pose.verb;
 		if (detail) detail.textContent = pose.detail || pose.phaseLabel;
 		node.setAttribute("aria-label", gestureStatusText(pose));
 		announce(gestureStatusText(pose));
 	}
 	const pct = Math.round(pose.progress * 100);
-	const fill = el$1("stageCaptionFill");
+	const fill = el("stageCaptionFill");
 	if (fill) fill.style.width = `${pct}%`;
-	const readout = el$1("stageCaptionPct");
+	const readout = el("stageCaptionPct");
 	if (readout && readout.textContent !== `${pct}%`) readout.textContent = `${pct}%`;
-}
-// src/ui/dom.js
-function el(tag, className, text) {
-	const node = document.createElement(tag);
-	if (className) node.className = className;
-	if (text !== void 0) node.textContent = text;
-	return node;
-}
-function clear(node) {
-	while (node.firstChild) node.removeChild(node.firstChild);
-}
-function shortSha(sha, length = 7) {
-	return String(sha || "").slice(0, length);
 }
 // src/ui/markdown.js
 /**
@@ -7121,7 +8606,7 @@ function appendInline(parent, text) {
 	while ((match = re.exec(text)) !== null) {
 		if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
 		const tok = match[0];
-		if (tok.startsWith("`")) parent.appendChild(el("code", "md-inline-code", tok.slice(1, -1)));
+		if (tok.startsWith("`")) parent.appendChild(el$1("code", "md-inline-code", tok.slice(1, -1)));
 		else if (tok.startsWith("**")) {
 			const strong = document.createElement("strong");
 			appendInline(strong, tok.slice(2, -2));
@@ -7133,13 +8618,13 @@ function appendInline(parent, text) {
 		} else if (tok.startsWith("![")) {
 			const alt = match[2] || match[3] || "image";
 			const src = match[3] || "";
-			const pill = el("span", "md-inline-code", `[image: ${alt}]`);
+			const pill = el$1("span", "md-inline-code", `[image: ${alt}]`);
 			pill.title = src;
 			parent.appendChild(pill);
 		} else if (tok.startsWith("[")) {
 			const label = match[4] || tok;
 			const href = match[5] || "";
-			const span = el("span", "md-link", label);
+			const span = el$1("span", "md-link", label);
 			span.title = href;
 			parent.appendChild(span);
 		}
@@ -7155,7 +8640,7 @@ function splitTableRow(line) {
 }
 /** Render markdown string into a clean, styled `.md-doc` DOM container. */
 function renderMarkdownDom(markdown) {
-	const doc = el("article", "md-doc");
+	const doc = el$1("article", "md-doc");
 	const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
 	let i = 0;
 	while (i < lines.length) {
@@ -7173,10 +8658,10 @@ function renderMarkdownDom(markdown) {
 				i += 1;
 			}
 			if (i < lines.length) i += 1;
-			const wrap = el("div", "md-code-block");
-			if (lang) wrap.appendChild(el("div", "md-code-lang", lang));
-			const pre = el("pre", "md-pre");
-			pre.appendChild(el("code", "", codeLines.join("\n")));
+			const wrap = el$1("div", "md-code-block");
+			if (lang) wrap.appendChild(el$1("div", "md-code-lang", lang));
+			const pre = el$1("pre", "md-pre");
+			pre.appendChild(el$1("code", "", codeLines.join("\n")));
 			wrap.appendChild(pre);
 			doc.appendChild(wrap);
 			continue;
@@ -7189,28 +8674,28 @@ function renderMarkdownDom(markdown) {
 		const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
 		if (heading) {
 			const lvl = heading[1].length;
-			const h = el(`h${lvl}`, `md-h${lvl}`);
+			const h = el$1(`h${lvl}`, `md-h${lvl}`);
 			appendInline(h, heading[2].replace(/\s+#+$/, ""));
 			doc.appendChild(h);
 			i += 1;
 			continue;
 		}
 		if (trimmed.startsWith(">")) {
-			const bq = el("blockquote", "md-quote");
+			const bq = el$1("blockquote", "md-quote");
 			const qLines = [];
 			while (i < lines.length && lines[i].trim().startsWith(">")) {
 				qLines.push(lines[i].trim().replace(/^>\s?/, ""));
 				i += 1;
 			}
-			const p = el("p", "");
+			const p = el$1("p", "");
 			appendInline(p, qLines.join(" "));
 			bq.appendChild(p);
 			doc.appendChild(bq);
 			continue;
 		}
 		if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-			const tableWrap = el("div", "md-table-wrap");
-			const table = el("table", "md-table");
+			const tableWrap = el$1("div", "md-table-wrap");
+			const table = el$1("table", "md-table");
 			const thead = document.createElement("thead");
 			const hRow = document.createElement("tr");
 			for (const cell of splitTableRow(lines[i])) {
@@ -7239,7 +8724,7 @@ function renderMarkdownDom(markdown) {
 		}
 		if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
 			const ordered = /^\d+\.\s+/.test(trimmed);
-			const list = el(ordered ? "ol" : "ul", "md-list");
+			const list = el$1(ordered ? "ol" : "ul", "md-list");
 			while (i < lines.length) {
 				const lt = lines[i].trim();
 				const m = ordered ? lt.match(/^\d+\.\s+(.+)$/) : lt.match(/^[-*+]\s+(.+)$/);
@@ -7259,7 +8744,7 @@ function renderMarkdownDom(markdown) {
 			pLines.push(lt);
 			i += 1;
 		}
-		const p = el("p", "md-p");
+		const p = el$1("p", "md-p");
 		appendInline(p, pLines.join(" "));
 		doc.appendChild(p);
 	}
@@ -7330,6 +8815,34 @@ function closeDiffView() {
 	ctx.filePreview = null;
 	requestRender();
 }
+/** Step cleanly across changed files in the open Diff Inspector (`[` / `]`) with stereo cues. */
+function stepDiffFile(direction = 1) {
+	if (!ctx.diffOpen) return;
+	let items = [];
+	if (ctx.diffTarget === "working-tree") {
+		const wt = ctx.liveSync?.workingTree;
+		if (wt?.changes?.length) items = wt.changes;
+		else if (wt?.files?.length) items = wt.files.map((f) => ({
+			path: f.path,
+			insertions: 0,
+			deletions: 0,
+			status: f.state
+		}));
+	} else if (ctx.diffTarget === "commit" && ctx.focusCommit?.changes?.length) items = ctx.focusCommit.changes;
+	if (!items.length) {
+		announce("no individual file diffs to step through");
+		return;
+	}
+	const curIdx = ctx.diffFile ? items.findIndex((it) => it.path === ctx.diffFile) : -1;
+	const nextIdx = curIdx < 0 ? direction > 0 ? 0 : items.length - 1 : ((curIdx + direction) % items.length + items.length) % items.length;
+	const chosen = items[nextIdx];
+	ctx.diffFile = chosen.path;
+	renderDiffView();
+	const adds = Number(chosen.insertions) || 0;
+	const dels = Number(chosen.deletions) || 0;
+	playDiffStepCue(adds, dels);
+	announce(`File ${nextIdx + 1} of ${items.length}: ${chosen.path}` + (adds || dels ? `, +${adds} added, ${dels} removed` : ""));
+}
 function statusBadgeMeta(status) {
 	switch (status) {
 		case "added": return {
@@ -7377,18 +8890,18 @@ function selectCommit(commit) {
 	setView(focusCommitView(ctx.model, ctx.view, commit));
 }
 function renderUnifiedPatch(container, change) {
-	const block = el("section", "diff-file-block");
-	const head = el("header", "diff-file-head");
+	const block = el$1("section", "diff-file-block");
+	const head = el$1("header", "diff-file-head");
 	const meta = statusBadgeMeta(change.status);
-	head.appendChild(el("span", `diff-st ${meta.cls}`, meta.glyph));
-	head.appendChild(el("code", "diff-file-path", change.path));
-	const counts = el("span", "diff-file-counts");
-	counts.appendChild(el("span", "add", `+${change.insertions}`));
-	counts.appendChild(el("span", "del", `−${change.deletions}`));
+	head.appendChild(el$1("span", `diff-st ${meta.cls}`, meta.glyph));
+	head.appendChild(el$1("code", "diff-file-path", change.path));
+	const counts = el$1("span", "diff-file-counts");
+	counts.appendChild(el$1("span", "add", `+${change.insertions}`));
+	counts.appendChild(el$1("span", "del", `−${change.deletions}`));
 	head.appendChild(counts);
 	block.appendChild(head);
-	const code = el("div", "diff-code");
-	if (!change.patch || !change.patch.trim()) code.appendChild(el("div", "diff-empty-patch", "binary or stat-only change — no text hunks embedded"));
+	const code = el$1("div", "diff-code");
+	if (!change.patch || !change.patch.trim()) code.appendChild(el$1("div", "diff-empty-patch", "binary or stat-only change — no text hunks embedded"));
 	else {
 		const lines = change.patch.replace(/\r\n/g, "\n").split("\n");
 		let oldLine = 0;
@@ -7401,34 +8914,34 @@ function renderUnifiedPatch(container, change) {
 				newLine = Number(m[2]);
 				inHunk = true;
 			}
-			const row = el("div", "diff-line dl-hunk");
-			row.appendChild(el("span", "dl-num", "…"));
-			row.appendChild(el("span", "dl-num", "…"));
-			row.appendChild(el("span", "dl-text", line));
+			const row = el$1("div", "diff-line dl-hunk");
+			row.appendChild(el$1("span", "dl-num", "…"));
+			row.appendChild(el$1("span", "dl-num", "…"));
+			row.appendChild(el$1("span", "dl-text", line));
 			code.appendChild(row);
 		} else if (line.startsWith("diff --git") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("rename ") || line.startsWith("new file ") || line.startsWith("deleted file ")) {
-			const row = el("div", "diff-line dl-meta");
-			row.appendChild(el("span", "dl-num", ""));
-			row.appendChild(el("span", "dl-num", ""));
-			row.appendChild(el("span", "dl-text", line));
+			const row = el$1("div", "diff-line dl-meta");
+			row.appendChild(el$1("span", "dl-num", ""));
+			row.appendChild(el$1("span", "dl-num", ""));
+			row.appendChild(el$1("span", "dl-text", line));
 			code.appendChild(row);
 		} else if (inHunk && line.startsWith("+")) {
-			const row = el("div", "diff-line dl-add");
-			row.appendChild(el("span", "dl-num", ""));
-			row.appendChild(el("span", "dl-num", String(newLine++)));
-			row.appendChild(el("span", "dl-text", line));
+			const row = el$1("div", "diff-line dl-add");
+			row.appendChild(el$1("span", "dl-num", ""));
+			row.appendChild(el$1("span", "dl-num", String(newLine++)));
+			row.appendChild(el$1("span", "dl-text", line));
 			code.appendChild(row);
 		} else if (inHunk && line.startsWith("-")) {
-			const row = el("div", "diff-line dl-del");
-			row.appendChild(el("span", "dl-num", String(oldLine++)));
-			row.appendChild(el("span", "dl-num", ""));
-			row.appendChild(el("span", "dl-text", line));
+			const row = el$1("div", "diff-line dl-del");
+			row.appendChild(el$1("span", "dl-num", String(oldLine++)));
+			row.appendChild(el$1("span", "dl-num", ""));
+			row.appendChild(el$1("span", "dl-text", line));
 			code.appendChild(row);
 		} else {
-			const row = el("div", "diff-line dl-ctx");
-			row.appendChild(el("span", "dl-num", inHunk ? String(oldLine++) : ""));
-			row.appendChild(el("span", "dl-num", inHunk ? String(newLine++) : ""));
-			row.appendChild(el("span", "dl-text", line));
+			const row = el$1("div", "diff-line dl-ctx");
+			row.appendChild(el$1("span", "dl-num", inHunk ? String(oldLine++) : ""));
+			row.appendChild(el$1("span", "dl-num", inHunk ? String(newLine++) : ""));
+			row.appendChild(el$1("span", "dl-text", line));
 			code.appendChild(row);
 		}
 	}
@@ -7436,9 +8949,9 @@ function renderUnifiedPatch(container, change) {
 	container.appendChild(block);
 }
 function makeCopyCmdRow(labelText, cmd) {
-	const row = el("div", "diff-cmd-row");
-	row.appendChild(el("span", "diff-cmd-label", labelText));
-	row.appendChild(el("code", "diff-cmd-code", cmd));
+	const row = el$1("div", "diff-cmd-row");
+	row.appendChild(el$1("span", "diff-cmd-label", labelText));
+	row.appendChild(el$1("code", "diff-cmd-code", cmd));
 	const btn = document.createElement("button");
 	btn.type = "button";
 	btn.className = "op op-xs";
@@ -7450,7 +8963,7 @@ function makeCopyCmdRow(labelText, cmd) {
 function renderWorkingTreeDiffView(host) {
 	const sync = ctx.liveSync;
 	const wt = sync?.workingTree;
-	const bar = el("header", "diff-bar");
+	const bar = el$1("header", "diff-bar");
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
@@ -7459,8 +8972,8 @@ function renderWorkingTreeDiffView(host) {
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
 	const crumbText = wt ? `BURN TRAY · ${sync.repoName} (${sync.headRef}) · ${wt.clean ? "CLEAN" : `${wt.dirtyCount} UNCOMMITTED FILE${wt.dirtyCount === 1 ? "" : "S"}`}` : "BURN TRAY · LIVE COMPANION REQUIRED";
-	bar.appendChild(el("span", "diff-crumb", crumbText));
-	const actions = el("div", "diff-actions");
+	bar.appendChild(el$1("span", "diff-crumb", crumbText));
+	const actions = el$1("div", "diff-actions");
 	const commitModeBtn = document.createElement("button");
 	commitModeBtn.type = "button";
 	commitModeBtn.className = "op op-xs";
@@ -7486,7 +8999,7 @@ function renderWorkingTreeDiffView(host) {
 	bar.appendChild(actions);
 	host.appendChild(bar);
 	if (!sync || !wt) {
-		host.appendChild(el("div", "diff-empty", "Start the local live companion (`node tools/live-server.mjs`) to inspect uncommitted working-tree files in real time."));
+		host.appendChild(el$1("div", "diff-empty", "Start the local live companion (`node tools/live-server.mjs`) to inspect uncommitted working-tree files in real time."));
 		return;
 	}
 	const changes = Array.isArray(wt.changes) && wt.changes.length ? wt.changes : wt.files.map((f) => ({
@@ -7496,11 +9009,11 @@ function renderWorkingTreeDiffView(host) {
 		insertions: 0,
 		deletions: 0
 	}));
-	const body = el("div", "diff-body");
-	const sidebar = el("aside", "diff-sidebar");
-	const secFiles = el("div", "diff-side-sec diff-side-grow");
-	const fHead = el("div", "diff-side-head");
-	fHead.appendChild(el("span", "", `UNCOMMITTED FILES (${changes.length})`));
+	const body = el$1("div", "diff-body");
+	const sidebar = el$1("aside", "diff-sidebar");
+	const secFiles = el$1("div", "diff-side-sec diff-side-grow");
+	const fHead = el$1("div", "diff-side-head");
+	fHead.appendChild(el$1("span", "", `UNCOMMITTED FILES (${changes.length})`));
 	if (ctx.diffFile) {
 		const allBtn = document.createElement("button");
 		allBtn.type = "button";
@@ -7513,16 +9026,16 @@ function renderWorkingTreeDiffView(host) {
 		fHead.appendChild(allBtn);
 	}
 	secFiles.appendChild(fHead);
-	const fList = el("div", "diff-file-list");
-	if (!changes.length) fList.appendChild(el("div", "diff-lin-empty", "working tree is clean"));
+	const fList = el$1("div", "diff-file-list");
+	if (!changes.length) fList.appendChild(el$1("div", "diff-lin-empty", "working tree is clean"));
 	else for (const ch of changes) {
 		const btn = document.createElement("button");
 		btn.type = "button";
 		btn.className = ctx.diffFile === ch.path ? "diff-file-row is-active" : "diff-file-row";
 		const st = statusBadgeMeta(ch.status);
-		btn.appendChild(el("span", `diff-st ${st.cls}`, st.glyph));
-		btn.appendChild(el("span", "diff-file-name", ch.path));
-		btn.appendChild(el("span", "diff-file-mini", ch.insertions || ch.deletions ? `+${ch.insertions} −${ch.deletions}` : ch.state || st.label));
+		btn.appendChild(el$1("span", `diff-st ${st.cls}`, st.glyph));
+		btn.appendChild(el$1("span", "diff-file-name", ch.path));
+		btn.appendChild(el$1("span", "diff-file-mini", ch.insertions || ch.deletions ? `+${ch.insertions} −${ch.deletions}` : ch.state || st.label));
 		btn.title = `${ch.state || st.label}: ${ch.path}`;
 		btn.addEventListener("click", () => {
 			ctx.diffFile = ctx.diffFile === ch.path ? null : ch.path;
@@ -7532,54 +9045,54 @@ function renderWorkingTreeDiffView(host) {
 	}
 	secFiles.appendChild(fList);
 	sidebar.appendChild(secFiles);
-	const secSync = el("div", "diff-side-sec");
-	secSync.appendChild(el("div", "diff-side-head", "LOCAL ↔ GITHUB SYNC"));
-	const bList = el("div", "diff-lineage");
+	const secSync = el$1("div", "diff-side-sec");
+	secSync.appendChild(el$1("div", "diff-side-head", "LOCAL ↔ GITHUB SYNC"));
+	const bList = el$1("div", "diff-lineage");
 	for (const br of sync.branches.slice(0, 8)) {
-		const row = el("div", "diff-sync-row");
-		row.appendChild(el("span", "diff-sync-name", `${br.current ? "● " : ""}${br.name}`));
+		const row = el$1("div", "diff-sync-row");
+		row.appendChild(el$1("span", "diff-sync-name", `${br.current ? "● " : ""}${br.name}`));
 		const tag = br.localOnly ? "local-only" : br.ahead || br.behind ? `↑${br.ahead} ↓${br.behind}` : "synced";
-		row.appendChild(el("span", tag === "synced" ? "diff-sync-tag is-ok" : "diff-sync-tag is-warn", tag));
+		row.appendChild(el$1("span", tag === "synced" ? "diff-sync-tag is-ok" : "diff-sync-tag is-warn", tag));
 		bList.appendChild(row);
 	}
-	if (sync.remoteOnlyBranches.length) bList.appendChild(el("div", "diff-lin-empty", `+${sync.remoteOnlyBranches.length} branch${sync.remoteOnlyBranches.length === 1 ? "" : "es"} on origin only`));
+	if (sync.remoteOnlyBranches.length) bList.appendChild(el$1("div", "diff-lin-empty", `+${sync.remoteOnlyBranches.length} branch${sync.remoteOnlyBranches.length === 1 ? "" : "es"} on origin only`));
 	secSync.appendChild(bList);
 	sidebar.appendChild(secSync);
 	body.appendChild(sidebar);
-	const main = el("div", "diff-main");
-	const cHead = el("section", "diff-commit-head");
-	const titleRow = el("div", "diff-title-row");
-	titleRow.appendChild(el("h2", "diff-subject", wt.clean ? "Burn Tray Clean — all local files are committed" : `Uncommitted Local Changes on ${sync.headRef}`));
+	const main = el$1("div", "diff-main");
+	const cHead = el$1("section", "diff-commit-head");
+	const titleRow = el$1("div", "diff-title-row");
+	titleRow.appendChild(el$1("h2", "diff-subject", wt.clean ? "Burn Tray Clean — all local files are committed" : `Uncommitted Local Changes on ${sync.headRef}`));
 	cHead.appendChild(titleRow);
-	const metaRow = el("div", "diff-meta-row");
-	metaRow.appendChild(el("span", "diff-ref-pill", sync.headRef));
-	metaRow.appendChild(el("span", "diff-pr-pill is-open", `sync: ${sync.syncState}`));
-	if (sync.remoteUrl) metaRow.appendChild(el("span", "diff-time", sync.remoteUrl));
+	const metaRow = el$1("div", "diff-meta-row");
+	metaRow.appendChild(el$1("span", "diff-ref-pill", sync.headRef));
+	metaRow.appendChild(el$1("span", "diff-pr-pill is-open", `sync: ${sync.syncState}`));
+	if (sync.remoteUrl) metaRow.appendChild(el$1("span", "diff-time", sync.remoteUrl));
 	cHead.appendChild(metaRow);
 	const totalIns = changes.reduce((sum, ch) => sum + (ch.insertions || 0), 0);
 	const totalDel = changes.reduce((sum, ch) => sum + (ch.deletions || 0), 0);
 	const churnTotal = Math.max(1, totalIns + totalDel);
 	const addPct = Math.round(totalIns / churnTotal * 100);
-	const statStrip = el("div", "diff-stat-strip");
-	statStrip.appendChild(el("span", "add", `+${totalIns} staged/unstaged`));
-	statStrip.appendChild(el("span", "del", `−${totalDel} deletions`));
-	statStrip.appendChild(el("span", "diff-stat-files", `${wt.staged} staged · ${wt.modified} modified · ${wt.untracked} untracked`));
-	const ratioBar = el("span", "diff-ratio-bar");
-	const ratioAdd = el("i", "diff-ratio-add");
+	const statStrip = el$1("div", "diff-stat-strip");
+	statStrip.appendChild(el$1("span", "add", `+${totalIns} staged/unstaged`));
+	statStrip.appendChild(el$1("span", "del", `−${totalDel} deletions`));
+	statStrip.appendChild(el$1("span", "diff-stat-files", `${wt.staged} staged · ${wt.modified} modified · ${wt.untracked} untracked`));
+	const ratioBar = el$1("span", "diff-ratio-bar");
+	const ratioAdd = el$1("i", "diff-ratio-add");
 	ratioAdd.style.width = `${addPct}%`;
-	const ratioDel = el("i", "diff-ratio-del");
+	const ratioDel = el$1("i", "diff-ratio-del");
 	ratioDel.style.width = `${100 - addPct}%`;
 	ratioBar.appendChild(ratioAdd);
 	ratioBar.appendChild(ratioDel);
 	statStrip.appendChild(ratioBar);
 	cHead.appendChild(statStrip);
 	main.appendChild(cHead);
-	const patchArea = el("div", "diff-patches");
+	const patchArea = el$1("div", "diff-patches");
 	if (!changes.length) {
-		const notice = el("section", "diff-notice");
-		notice.appendChild(el("div", "diff-notice-title", "Nothing waiting in your Burn Tray"));
-		notice.appendChild(el("p", "diff-notice-body", "Every tracked file matches HEAD and no untracked files are waiting. Make an edit or let an agent work on this repository to watch live diffs stream here automatically."));
-		const cmds = el("div", "diff-cmds");
+		const notice = el$1("section", "diff-notice");
+		notice.appendChild(el$1("div", "diff-notice-title", "Nothing waiting in your Burn Tray"));
+		notice.appendChild(el$1("p", "diff-notice-body", "Every tracked file matches HEAD and no untracked files are waiting. Make an edit or let an agent work on this repository to watch live diffs stream here automatically."));
+		const cmds = el$1("div", "diff-cmds");
 		cmds.appendChild(makeCopyCmdRow("check status", "git status -sb"));
 		cmds.appendChild(makeCopyCmdRow("fetch origin", "git fetch --all --prune"));
 		notice.appendChild(cmds);
@@ -7607,7 +9120,7 @@ function renderFilePreviewView(host) {
 	const folderPrefix = isFolder ? target : target.includes("/") ? target.slice(0, target.lastIndexOf("/") + 1) : "";
 	const scopedFiles = folderPrefix ? allFiles.filter((p) => p.startsWith(folderPrefix)) : allFiles.filter((p) => !p.includes("/"));
 	const matchingCommits = ctx.model ? [...searchCommits(ctx.model, `path:${target}`).matches].reverse() : [];
-	const bar = el("header", "diff-bar");
+	const bar = el$1("header", "diff-bar");
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
@@ -7616,8 +9129,8 @@ function renderFilePreviewView(host) {
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
 	const crumbText = `${isFolder ? "FOLDER" : "FILE"} · ${target} · ${matchingCommits.length} commit${matchingCommits.length === 1 ? "" : "s"}`;
-	bar.appendChild(el("span", "diff-crumb", crumbText));
-	const actions = el("div", "diff-actions");
+	bar.appendChild(el$1("span", "diff-crumb", crumbText));
+	const actions = el$1("div", "diff-actions");
 	const isMarkdown = !isFolder && /\.(md|markdown|mdx)$/i.test(target);
 	const isHtml = !isFolder && /\.(html|htm)$/i.test(target);
 	if (isMarkdown || isHtml) {
@@ -7676,11 +9189,11 @@ function renderFilePreviewView(host) {
 	actions.appendChild(copyLogBtn);
 	bar.appendChild(actions);
 	host.appendChild(bar);
-	const body = el("div", "diff-body");
-	const sidebar = el("aside", "diff-sidebar");
-	const secFiles = el("div", "diff-side-sec diff-side-grow");
-	const fHead = el("div", "diff-side-head");
-	fHead.appendChild(el("span", "", `${folderPrefix ? folderPrefix.toUpperCase() : "ROOT FILES"} (${scopedFiles.length})`));
+	const body = el$1("div", "diff-body");
+	const sidebar = el$1("aside", "diff-sidebar");
+	const secFiles = el$1("div", "diff-side-sec diff-side-grow");
+	const fHead = el$1("div", "diff-side-head");
+	fHead.appendChild(el$1("span", "", `${folderPrefix ? folderPrefix.toUpperCase() : "ROOT FILES"} (${scopedFiles.length})`));
 	if (folderPrefix) {
 		const upBtn = document.createElement("button");
 		upBtn.type = "button";
@@ -7696,90 +9209,90 @@ function renderFilePreviewView(host) {
 		fHead.appendChild(upBtn);
 	}
 	secFiles.appendChild(fHead);
-	const fList = el("div", "diff-file-list");
-	if (!scopedFiles.length) fList.appendChild(el("div", "diff-lin-empty", "no tracked files listed in this folder"));
+	const fList = el$1("div", "diff-file-list");
+	if (!scopedFiles.length) fList.appendChild(el$1("div", "diff-lin-empty", "no tracked files listed in this folder"));
 	else for (const p of scopedFiles.slice(0, 140)) {
 		const btn = document.createElement("button");
 		btn.type = "button";
 		btn.className = target === p ? "diff-file-row is-active" : "diff-file-row";
 		const d = dirtyByPath.get(p);
-		btn.appendChild(el("span", d ? "diff-st is-mod" : "diff-st is-add", d ? d.code : "·"));
+		btn.appendChild(el$1("span", d ? "diff-st is-mod" : "diff-st is-add", d ? d.code : "·"));
 		const displayName = folderPrefix && p.startsWith(folderPrefix) ? p.slice(folderPrefix.length) : p;
-		btn.appendChild(el("span", "diff-file-name", displayName));
-		if (d) btn.appendChild(el("span", "diff-file-mini", d.state));
+		btn.appendChild(el$1("span", "diff-file-name", displayName));
+		if (d) btn.appendChild(el$1("span", "diff-file-mini", d.state));
 		btn.title = p;
 		btn.addEventListener("click", () => openFileView(p));
 		fList.appendChild(btn);
 	}
 	secFiles.appendChild(fList);
 	sidebar.appendChild(secFiles);
-	const secCommits = el("div", "diff-side-sec");
-	secCommits.appendChild(el("div", "diff-side-head", `HISTORY (${matchingCommits.length})`));
-	const cList = el("div", "diff-commit-list");
-	if (!matchingCommits.length) cList.appendChild(el("div", "diff-lin-empty", "no commits matched in snapshot"));
+	const secCommits = el$1("div", "diff-side-sec");
+	secCommits.appendChild(el$1("div", "diff-side-head", `HISTORY (${matchingCommits.length})`));
+	const cList = el$1("div", "diff-commit-list");
+	if (!matchingCommits.length) cList.appendChild(el$1("div", "diff-lin-empty", "no commits matched in snapshot"));
 	else for (const item of matchingCommits.slice(0, 24)) {
 		const row = document.createElement("button");
 		row.type = "button";
 		row.className = "diff-commit-row";
-		const top = el("div", "diff-cr-top");
-		top.appendChild(el("code", "diff-cr-sha", shortSha(item.sha, 7)));
-		top.appendChild(el("span", "diff-cr-meta", dateMedium(Date.parse(item.time))));
+		const top = el$1("div", "diff-cr-top");
+		top.appendChild(el$1("code", "diff-cr-sha", shortSha(item.sha, 7)));
+		top.appendChild(el$1("span", "diff-cr-meta", dateMedium(Date.parse(item.time))));
 		row.appendChild(top);
-		row.appendChild(el("div", "diff-cr-subj", item.subject));
+		row.appendChild(el$1("div", "diff-cr-subj", item.subject));
 		row.addEventListener("click", () => openDiffView(item));
 		cList.appendChild(row);
 	}
 	secCommits.appendChild(cList);
 	sidebar.appendChild(secCommits);
 	body.appendChild(sidebar);
-	const main = el("div", "diff-main");
-	const cHead = el("section", "diff-commit-head");
-	const titleRow = el("div", "diff-title-row");
-	titleRow.appendChild(el("h2", "diff-subject", target));
+	const main = el$1("div", "diff-main");
+	const cHead = el$1("section", "diff-commit-head");
+	const titleRow = el$1("div", "diff-title-row");
+	titleRow.appendChild(el$1("h2", "diff-subject", target));
 	cHead.appendChild(titleRow);
-	const metaRow = el("div", "diff-meta-row");
-	metaRow.appendChild(el("span", "diff-ref-pill", ctx.doc?.repo.name ?? "repo"));
-	if (ctx.liveSync?.headRef) metaRow.appendChild(el("span", "diff-ref-pill", ctx.liveSync.headRef));
-	if (dirtyEntry) metaRow.appendChild(el("span", "diff-pr-pill is-open", `burn tray: ${dirtyEntry.state}`));
-	else metaRow.appendChild(el("span", "diff-pr-pill", "read-only preview"));
-	if (!isFolder && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.error) metaRow.appendChild(el("span", "diff-time", `${formatBytes(ctx.filePreview.sizeBytes ?? 0)}${ctx.filePreview.binary ? " · binary" : ` · ${ctx.filePreview.lineCount ?? 0} lines`}${ctx.filePreview.truncated ? " (truncated at 128 KB)" : ""}`));
+	const metaRow = el$1("div", "diff-meta-row");
+	metaRow.appendChild(el$1("span", "diff-ref-pill", ctx.doc?.repo.name ?? "repo"));
+	if (ctx.liveSync?.headRef) metaRow.appendChild(el$1("span", "diff-ref-pill", ctx.liveSync.headRef));
+	if (dirtyEntry) metaRow.appendChild(el$1("span", "diff-pr-pill is-open", `burn tray: ${dirtyEntry.state}`));
+	else metaRow.appendChild(el$1("span", "diff-pr-pill", "read-only preview"));
+	if (!isFolder && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.error) metaRow.appendChild(el$1("span", "diff-time", `${formatBytes(ctx.filePreview.sizeBytes ?? 0)}${ctx.filePreview.binary ? " · binary" : ` · ${ctx.filePreview.lineCount ?? 0} lines`}${ctx.filePreview.truncated ? " (truncated at 128 KB)" : ""}`));
 	cHead.appendChild(metaRow);
 	main.appendChild(cHead);
-	const contentArea = el("div", "diff-patches");
+	const contentArea = el$1("div", "diff-patches");
 	if (isFolder) {
-		const grid = el("div", "folder-grid");
+		const grid = el$1("div", "folder-grid");
 		for (const p of scopedFiles.slice(0, 120)) {
 			const card = document.createElement("button");
 			card.type = "button";
 			card.className = dirtyByPath.has(p) ? "folder-card is-dirty" : "folder-card";
 			const rel = p.startsWith(target) ? p.slice(target.length) : p;
-			card.appendChild(el("span", "folder-card-name", rel));
-			card.appendChild(el("span", "folder-card-meta", dirtyByPath.has(p) ? dirtyByPath.get(p).state : "tracked"));
+			card.appendChild(el$1("span", "folder-card-name", rel));
+			card.appendChild(el$1("span", "folder-card-meta", dirtyByPath.has(p) ? dirtyByPath.get(p).state : "tracked"));
 			card.addEventListener("click", () => openFileView(p));
 			grid.appendChild(card);
 		}
-		if (!scopedFiles.length) contentArea.appendChild(el("div", "diff-empty", "No files found inside this folder."));
+		if (!scopedFiles.length) contentArea.appendChild(el$1("div", "diff-empty", "No files found inside this folder."));
 		else contentArea.appendChild(grid);
 	} else {
 		const fp = ctx.filePreview;
-		if (fp && fp.loading) contentArea.appendChild(el("div", "diff-empty", `Reading ${target}…`));
+		if (fp && fp.loading) contentArea.appendChild(el$1("div", "diff-empty", `Reading ${target}…`));
 		else if (fp && fp.error) {
-			const notice = el("section", "diff-notice");
-			notice.appendChild(el("div", "diff-notice-title", `Could not read ${target}`));
-			notice.appendChild(el("p", "diff-notice-body", fp.error));
+			const notice = el$1("section", "diff-notice");
+			notice.appendChild(el$1("div", "diff-notice-title", `Could not read ${target}`));
+			notice.appendChild(el$1("p", "diff-notice-body", fp.error));
 			contentArea.appendChild(notice);
 		} else if (fp && fp.binary) {
-			const notice = el("section", "diff-notice");
-			notice.appendChild(el("div", "diff-notice-title", `Binary file · ${formatBytes(fp.sizeBytes ?? 0)}`));
-			notice.appendChild(el("p", "diff-notice-body", "Binary files are not rendered as text. Select any commit in the History list on the left to inspect when this file changed."));
+			const notice = el$1("section", "diff-notice");
+			notice.appendChild(el$1("div", "diff-notice-title", `Binary file · ${formatBytes(fp.sizeBytes ?? 0)}`));
+			notice.appendChild(el$1("p", "diff-notice-body", "Binary files are not rendered as text. Select any commit in the History list on the left to inspect when this file changed."));
 			contentArea.appendChild(notice);
 		} else if (fp && typeof fp.content === "string") {
 			if (isMarkdown && fileViewMode === "rendered") {
-				const block = el("section", "diff-file-block md-surface");
+				const block = el$1("section", "diff-file-block md-surface");
 				block.appendChild(renderMarkdownDom(fp.content));
 				contentArea.appendChild(block);
 			} else if (isHtml && fileViewMode === "rendered") {
-				const block = el("section", "diff-file-block html-preview-block");
+				const block = el$1("section", "diff-file-block html-preview-block");
 				const frame = document.createElement("iframe");
 				frame.className = "html-preview-frame";
 				frame.setAttribute("sandbox", "allow-scripts");
@@ -7788,24 +9301,24 @@ function renderFilePreviewView(host) {
 				block.appendChild(frame);
 				contentArea.appendChild(block);
 			} else {
-				const block = el("section", "diff-file-block");
-				const code = el("div", "file-code-wrap");
+				const block = el$1("section", "diff-file-block");
+				const code = el$1("div", "file-code-wrap");
 				const lines = fp.content.split("\n");
 				const maxLines = Math.min(lines.length, 2e3);
 				for (let i = 0; i < maxLines; i++) {
-					const row = el("div", "file-line");
-					row.appendChild(el("span", "file-lnum", String(i + 1)));
-					row.appendChild(el("span", "file-ltext", lines[i]));
+					const row = el$1("div", "file-line");
+					row.appendChild(el$1("span", "file-lnum", String(i + 1)));
+					row.appendChild(el$1("span", "file-ltext", lines[i]));
 					code.appendChild(row);
 				}
-				if (lines.length > maxLines) code.appendChild(el("div", "diff-empty-patch", `Showing first ${maxLines} of ${lines.length} lines`));
+				if (lines.length > maxLines) code.appendChild(el$1("div", "diff-empty-patch", `Showing first ${maxLines} of ${lines.length} lines`));
 				block.appendChild(code);
 				contentArea.appendChild(block);
 			}
 		} else {
-			const notice = el("section", "diff-notice");
-			notice.appendChild(el("div", "diff-notice-title", "Offline snapshot — live file contents unavailable"));
-			notice.appendChild(el("p", "diff-notice-body", "Start the local live companion (`node tools/live-server.mjs`) to read live files directly from disk, or select any commit on the left to inspect embedded diffs."));
+			const notice = el$1("section", "diff-notice");
+			notice.appendChild(el$1("div", "diff-notice-title", "Offline snapshot — live file contents unavailable"));
+			notice.appendChild(el$1("p", "diff-notice-body", "Start the local live companion (`node tools/live-server.mjs`) to read live files directly from disk, or select any commit on the left to inspect embedded diffs."));
 			contentArea.appendChild(notice);
 		}
 	}
@@ -7839,7 +9352,7 @@ function renderDiffView() {
 		}
 	}
 	const slotCommits = activeSlot && activeSlot.commits.length ? [...activeSlot.commits].reverse() : commit ? [commit] : [];
-	const bar = el("header", "diff-bar");
+	const bar = el$1("header", "diff-bar");
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
@@ -7848,8 +9361,8 @@ function renderDiffView() {
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
 	const crumbText = activeSlot && slotIndex >= 0 ? `SLOT ${slotIndex + 1}/32 · ${dateMedium(activeSlot.startMs)} – ${dateMedium(activeSlot.endMs)} · ${activeSlot.count} commit${activeSlot.count === 1 ? "" : "s"}` : commit ? `COMMIT ${shortSha(commit.sha, 7)}` : "NO COMMIT SELECTED";
-	bar.appendChild(el("span", "diff-crumb", crumbText));
-	const nav = el("div", "diff-nav");
+	bar.appendChild(el$1("span", "diff-crumb", crumbText));
+	const nav = el$1("div", "diff-nav");
 	const idxInWin = commit ? winCommits.findIndex((c) => c.sha === commit.sha) : -1;
 	const prevBtn = document.createElement("button");
 	prevBtn.type = "button";
@@ -7873,7 +9386,7 @@ function renderDiffView() {
 	nav.appendChild(nextBtn);
 	bar.appendChild(nav);
 	if (commit) {
-		const actions = el("div", "diff-actions");
+		const actions = el$1("div", "diff-actions");
 		if (ctx.liveSync && ctx.liveSync.workingTree) {
 			const burnBtn = document.createElement("button");
 			burnBtn.type = "button";
@@ -7900,38 +9413,38 @@ function renderDiffView() {
 	}
 	host.appendChild(bar);
 	if (!commit) {
-		host.appendChild(el("div", "diff-empty", "Double-click any active slot to inspect its commits and diffs."));
+		host.appendChild(el$1("div", "diff-empty", "Double-click any active slot to inspect its commits and diffs."));
 		return;
 	}
-	const body = el("div", "diff-body");
-	const sidebar = el("aside", "diff-sidebar");
-	const secCommits = el("div", "diff-side-sec");
-	secCommits.appendChild(el("div", "diff-side-head", `COMMITS IN SLICE (${slotCommits.length})`));
-	const cList = el("div", "diff-commit-list");
+	const body = el$1("div", "diff-body");
+	const sidebar = el$1("aside", "diff-sidebar");
+	const secCommits = el$1("div", "diff-side-sec");
+	secCommits.appendChild(el$1("div", "diff-side-head", `COMMITS IN SLICE (${slotCommits.length})`));
+	const cList = el$1("div", "diff-commit-list");
 	for (const item of slotCommits) {
 		const row = document.createElement("button");
 		row.type = "button";
 		row.className = item.sha === commit.sha ? "diff-commit-row is-active" : "diff-commit-row";
-		const top = el("div", "diff-cr-top");
-		top.appendChild(el("code", "diff-cr-sha", shortSha(item.sha, 7)));
-		const delta = el("span", "diff-cr-delta");
-		delta.appendChild(el("span", "add", `+${item.insertions}`));
+		const top = el$1("div", "diff-cr-top");
+		top.appendChild(el$1("code", "diff-cr-sha", shortSha(item.sha, 7)));
+		const delta = el$1("span", "diff-cr-delta");
+		delta.appendChild(el$1("span", "add", `+${item.insertions}`));
 		delta.appendChild(document.createTextNode(" "));
-		delta.appendChild(el("span", "del", `−${item.deletions}`));
+		delta.appendChild(el$1("span", "del", `−${item.deletions}`));
 		top.appendChild(delta);
 		row.appendChild(top);
-		row.appendChild(el("div", "diff-cr-subj", item.subject));
-		row.appendChild(el("div", "diff-cr-meta", `${item.author.name}${item.author.kind === "agent" ? " ◈" : ""} · ${item.files}f`));
+		row.appendChild(el$1("div", "diff-cr-subj", item.subject));
+		row.appendChild(el$1("div", "diff-cr-meta", `${item.author.name}${item.author.kind === "agent" ? " ◈" : ""} · ${item.files}f`));
 		row.addEventListener("click", () => selectCommit(item));
 		cList.appendChild(row);
 	}
 	secCommits.appendChild(cList);
 	sidebar.appendChild(secCommits);
 	const changes = Array.isArray(commit.changes) && commit.changes.length ? commit.changes : null;
-	const secFiles = el("div", "diff-side-sec diff-side-grow");
+	const secFiles = el$1("div", "diff-side-sec diff-side-grow");
 	if (changes) {
-		const fHead = el("div", "diff-side-head");
-		fHead.appendChild(el("span", "", `CHANGED FILES (${changes.length})`));
+		const fHead = el$1("div", "diff-side-head");
+		fHead.appendChild(el$1("span", "", `CHANGED FILES (${changes.length})`));
 		if (ctx.diffFile) {
 			const allBtn = document.createElement("button");
 			allBtn.type = "button";
@@ -7944,15 +9457,15 @@ function renderDiffView() {
 			fHead.appendChild(allBtn);
 		}
 		secFiles.appendChild(fHead);
-		const fList = el("div", "diff-file-list");
+		const fList = el$1("div", "diff-file-list");
 		for (const ch of changes) {
 			const btn = document.createElement("button");
 			btn.type = "button";
 			btn.className = ctx.diffFile === ch.path ? "diff-file-row is-active" : "diff-file-row";
 			const st = statusBadgeMeta(ch.status);
-			btn.appendChild(el("span", `diff-st ${st.cls}`, st.glyph));
-			btn.appendChild(el("span", "diff-file-name", ch.path));
-			btn.appendChild(el("span", "diff-file-mini", `+${ch.insertions} −${ch.deletions}`));
+			btn.appendChild(el$1("span", `diff-st ${st.cls}`, st.glyph));
+			btn.appendChild(el$1("span", "diff-file-name", ch.path));
+			btn.appendChild(el$1("span", "diff-file-mini", `+${ch.insertions} −${ch.deletions}`));
 			btn.title = `${st.label}: ${ch.path}`;
 			btn.addEventListener("click", () => {
 				ctx.diffFile = ctx.diffFile === ch.path ? null : ch.path;
@@ -7962,88 +9475,88 @@ function renderDiffView() {
 		}
 		secFiles.appendChild(fList);
 	} else {
-		secFiles.appendChild(el("div", "diff-side-head", "LINEAGE & PARENTS"));
-		const lin = el("div", "diff-lineage");
+		secFiles.appendChild(el$1("div", "diff-side-head", "LINEAGE & PARENTS"));
+		const lin = el$1("div", "diff-lineage");
 		const parents = commit.parents.map((sha) => ctx.model?.commitBySha.get(sha) ?? null).filter(Boolean);
 		const children = findChildren(commit.sha);
 		if (parents.length) {
-			lin.appendChild(el("div", "diff-lin-tag", "PARENT"));
+			lin.appendChild(el$1("div", "diff-lin-tag", "PARENT"));
 			for (const p of parents) {
 				const b = document.createElement("button");
 				b.type = "button";
 				b.className = "diff-lin-btn";
-				b.appendChild(el("code", "diff-cr-sha", shortSha(p.sha, 7)));
-				b.appendChild(el("span", "diff-lin-subj", p.subject));
+				b.appendChild(el$1("code", "diff-cr-sha", shortSha(p.sha, 7)));
+				b.appendChild(el$1("span", "diff-lin-subj", p.subject));
 				b.addEventListener("click", () => selectCommit(p));
 				lin.appendChild(b);
 			}
 		}
 		if (children.length) {
-			lin.appendChild(el("div", "diff-lin-tag", "NEXT / CHILD"));
+			lin.appendChild(el$1("div", "diff-lin-tag", "NEXT / CHILD"));
 			for (const ch of children.slice(0, 4)) {
 				const b = document.createElement("button");
 				b.type = "button";
 				b.className = "diff-lin-btn";
-				b.appendChild(el("code", "diff-cr-sha", shortSha(ch.sha, 7)));
-				b.appendChild(el("span", "diff-lin-subj", ch.subject));
+				b.appendChild(el$1("code", "diff-cr-sha", shortSha(ch.sha, 7)));
+				b.appendChild(el$1("span", "diff-lin-subj", ch.subject));
 				b.addEventListener("click", () => selectCommit(ch));
 				lin.appendChild(b);
 			}
 		}
-		if (!parents.length && !children.length) lin.appendChild(el("div", "diff-lin-empty", "root commit in snapshot"));
+		if (!parents.length && !children.length) lin.appendChild(el$1("div", "diff-lin-empty", "root commit in snapshot"));
 		secFiles.appendChild(lin);
 	}
 	sidebar.appendChild(secFiles);
 	body.appendChild(sidebar);
-	const main = el("div", "diff-main");
-	const cHead = el("section", "diff-commit-head");
-	const titleRow = el("div", "diff-title-row");
-	titleRow.appendChild(el("h2", "diff-subject", commit.subject));
+	const main = el$1("div", "diff-main");
+	const cHead = el$1("section", "diff-commit-head");
+	const titleRow = el$1("div", "diff-title-row");
+	titleRow.appendChild(el$1("h2", "diff-subject", commit.subject));
 	cHead.appendChild(titleRow);
-	const metaRow = el("div", "diff-meta-row");
-	metaRow.appendChild(el("code", "diff-sha-full", commit.sha));
-	metaRow.appendChild(el("span", "diff-meta-sep", "·"));
-	metaRow.appendChild(el("span", "diff-author-name", commit.author.name));
+	const metaRow = el$1("div", "diff-meta-row");
+	metaRow.appendChild(el$1("code", "diff-sha-full", commit.sha));
+	metaRow.appendChild(el$1("span", "diff-meta-sep", "·"));
+	metaRow.appendChild(el$1("span", "diff-author-name", commit.author.name));
 	if (commit.author.kind === "agent") {
-		const badge = el("span", "diff-agent-badge", commit.agent ? `◈ ${commit.agent.runtime} / ${commit.agent.model}` : "◈ agent");
+		const badge = el$1("span", "diff-agent-badge", commit.agent ? `◈ ${commit.agent.runtime} / ${commit.agent.model}` : "◈ agent");
 		metaRow.appendChild(badge);
 	}
-	metaRow.appendChild(el("span", "diff-meta-sep", "·"));
-	metaRow.appendChild(el("span", "diff-time", timeFull(Date.parse(commit.time))));
+	metaRow.appendChild(el$1("span", "diff-meta-sep", "·"));
+	metaRow.appendChild(el$1("span", "diff-time", timeFull(Date.parse(commit.time))));
 	for (const refId of commit.refs) {
 		const ref = ctx.model.refsById.get(refId);
-		metaRow.appendChild(el("span", "diff-ref-pill", ref ? ref.name : refId));
+		metaRow.appendChild(el$1("span", "diff-ref-pill", ref ? ref.name : refId));
 		if (ref?.pr) {
 			const prCls = ref.pr.state === "open" || ref.pr.state === "draft" ? "diff-pr-pill is-open" : "diff-pr-pill";
-			metaRow.appendChild(el("span", prCls, `PR #${ref.pr.number} · ${ref.pr.state} · ${ref.pr.review}`));
+			metaRow.appendChild(el$1("span", prCls, `PR #${ref.pr.number} · ${ref.pr.state} · ${ref.pr.review}`));
 		}
 	}
 	cHead.appendChild(metaRow);
 	const churnTotal = Math.max(1, commit.insertions + commit.deletions);
 	const addPct = Math.round(commit.insertions / churnTotal * 100);
-	const statStrip = el("div", "diff-stat-strip");
-	statStrip.appendChild(el("span", "add", `+${commit.insertions} insertions`));
-	statStrip.appendChild(el("span", "del", `−${commit.deletions} deletions`));
-	statStrip.appendChild(el("span", "diff-stat-files", `${commit.files} file${commit.files === 1 ? "" : "s"} changed`));
-	const ratioBar = el("span", "diff-ratio-bar");
-	const ratioAdd = el("i", "diff-ratio-add");
+	const statStrip = el$1("div", "diff-stat-strip");
+	statStrip.appendChild(el$1("span", "add", `+${commit.insertions} insertions`));
+	statStrip.appendChild(el$1("span", "del", `−${commit.deletions} deletions`));
+	statStrip.appendChild(el$1("span", "diff-stat-files", `${commit.files} file${commit.files === 1 ? "" : "s"} changed`));
+	const ratioBar = el$1("span", "diff-ratio-bar");
+	const ratioAdd = el$1("i", "diff-ratio-add");
 	ratioAdd.style.width = `${addPct}%`;
-	const ratioDel = el("i", "diff-ratio-del");
+	const ratioDel = el$1("i", "diff-ratio-del");
 	ratioDel.style.width = `${100 - addPct}%`;
 	ratioBar.appendChild(ratioAdd);
 	ratioBar.appendChild(ratioDel);
 	statStrip.appendChild(ratioBar);
 	cHead.appendChild(statStrip);
 	main.appendChild(cHead);
-	const patchArea = el("div", "diff-patches");
+	const patchArea = el$1("div", "diff-patches");
 	if (changes) {
 		const visible = ctx.diffFile ? changes.filter((ch) => ch.path === ctx.diffFile) : changes;
 		for (const ch of visible) renderUnifiedPatch(patchArea, ch);
 	} else {
-		const notice = el("section", "diff-notice");
-		notice.appendChild(el("div", "diff-notice-title", "Summary-only snapshot — no embedded patch hunks for this commit"));
-		notice.appendChild(el("p", "diff-notice-body", `This snapshot (${ctx.doc?.repo.name ?? "repo"}) stores commit metadata and churn metrics without inline file patches. Run the local exporter with --patches on any Git repository and load the .gitwave.json via "open" to browse full syntax-highlighted file diffs right here, or copy a read-only git command below:`));
-		const cmds = el("div", "diff-cmds");
+		const notice = el$1("section", "diff-notice");
+		notice.appendChild(el$1("div", "diff-notice-title", "Summary-only snapshot — no embedded patch hunks for this commit"));
+		notice.appendChild(el$1("p", "diff-notice-body", `This snapshot (${ctx.doc?.repo.name ?? "repo"}) stores commit metadata and churn metrics without inline file patches. Run the local exporter with --patches on any Git repository and load the .gitwave.json via "open" to browse full syntax-highlighted file diffs right here, or copy a read-only git command below:`));
+		const cmds = el$1("div", "diff-cmds");
 		cmds.appendChild(makeCopyCmdRow("full patch", `git show -p ${commit.sha}`));
 		cmds.appendChild(makeCopyCmdRow("file stats", `git show --stat ${commit.sha}`));
 		if (commit.parents[0]) cmds.appendChild(makeCopyCmdRow("parent diff", `git diff ${shortSha(commit.parents[0], 7)}..${shortSha(commit.sha, 7)}`));
@@ -11702,6 +13215,8 @@ function applyChapter(ch) {
 		task: ch.agent.task,
 		...ch.agent.params ? { params: ch.agent.params } : {}
 	});
+	announce(`Chapter ${ctx.tour.index + 1} of ${TOUR_CHAPTERS.length}: ${ch.title}`);
+	if (getAudioSettings().speech) speakPlain(`${ch.title}. ${ch.body}`);
 }
 function startTour(opts = {}) {
 	if (!ctx.model || !ctx.view) return;
@@ -11730,6 +13245,7 @@ function startTour(opts = {}) {
 function stopTour(opts = {}) {
 	if (!ctx.tour.active) return;
 	clearTimer();
+	cancelSpeech();
 	ctx.tour = {
 		active: false,
 		playing: false,
@@ -11812,8 +13328,8 @@ function renderTourCard() {
 	const ch = chapterAt(ctx.tour.index);
 	host.style.setProperty("--tour-sw", ch.agent.color);
 	clear(host);
-	const head = el("header", "tour-head");
-	head.appendChild(el("span", "tour-eyebrow", ch.eyebrow));
+	const head = el$1("header", "tour-head");
+	head.appendChild(el$1("span", "tour-eyebrow", ch.eyebrow));
 	const closeBtn = document.createElement("button");
 	closeBtn.type = "button";
 	closeBtn.className = "ap-ico-btn";
@@ -11822,10 +13338,10 @@ function renderTourCard() {
 	closeBtn.addEventListener("click", () => stopTour());
 	head.appendChild(closeBtn);
 	host.appendChild(head);
-	host.appendChild(el("h3", "tour-title", ch.title));
-	host.appendChild(el("p", "tour-body", ch.body));
-	host.appendChild(el("div", "tour-tip", ch.tip));
-	const dots = el("div", "tour-dots");
+	host.appendChild(el$1("h3", "tour-title", ch.title));
+	host.appendChild(el$1("p", "tour-body", ch.body));
+	host.appendChild(el$1("div", "tour-tip", ch.tip));
+	const dots = el$1("div", "tour-dots");
 	TOUR_CHAPTERS.forEach((step, idx) => {
 		const dot = document.createElement("button");
 		dot.type = "button";
@@ -11836,7 +13352,7 @@ function renderTourCard() {
 		dots.appendChild(dot);
 	});
 	host.appendChild(dots);
-	const nav = el("div", "tour-nav");
+	const nav = el$1("div", "tour-nav");
 	const prevBtn = document.createElement("button");
 	prevBtn.type = "button";
 	prevBtn.className = "op op-xs";
@@ -11856,6 +13372,25 @@ function renderTourCard() {
 	nextBtn.addEventListener("click", nextTourStep);
 	nav.appendChild(prevBtn);
 	nav.appendChild(playBtn);
+	if (speechAvailable()) {
+		const readOn = getAudioSettings().speech;
+		const readBtn = document.createElement("button");
+		readBtn.type = "button";
+		readBtn.className = readOn ? "op op-xs is-active" : "op op-xs";
+		readBtn.textContent = readOn ? "🔊 reading" : "🔊 read";
+		readBtn.setAttribute("aria-pressed", readOn ? "true" : "false");
+		readBtn.title = "Read Welcome Tour chapters aloud using offline browser speech";
+		readBtn.addEventListener("click", () => {
+			const nextSpeech = !getAudioSettings().speech;
+			setAudioSettings({ speech: nextSpeech }, { silent: true });
+			if (nextSpeech) {
+				const cur = chapterAt(ctx.tour.index);
+				speakPlain(`${cur.title}. ${cur.body}`);
+			} else cancelSpeech();
+			renderTourCard();
+		});
+		nav.appendChild(readBtn);
+	}
 	nav.appendChild(nextBtn);
 	host.appendChild(nav);
 }
@@ -11895,6 +13430,7 @@ var podClock = 0;
 var dragOffset = null;
 var customPos = null;
 var lastSig = "";
+var lastAnnouncedAgentKey = "";
 /** Resolve the current agent signature colour to a concrete theme hex. */
 function resolveAgentColor() {
 	const P = ctx.palette;
@@ -12140,8 +13676,8 @@ function renderTuner(container) {
 	clear(container);
 	const cfg = ctx.agent;
 	const formulaMeta = AGENT_FORMULAS.find((f) => f.id === cfg.formula) ?? AGENT_FORMULAS[0];
-	const nameRow = el("div", "ap-row");
-	nameRow.appendChild(el("span", "ap-label", "name"));
+	const nameRow = el$1("div", "ap-row");
+	nameRow.appendChild(el$1("span", "ap-label", "name"));
 	const nameInput = document.createElement("input");
 	nameInput.type = "text";
 	nameInput.className = "ap-input";
@@ -12153,9 +13689,9 @@ function renderTuner(container) {
 	});
 	nameRow.appendChild(nameInput);
 	container.appendChild(nameRow);
-	const colorRow = el("div", "ap-row");
-	colorRow.appendChild(el("span", "ap-label", "color"));
-	const swatches = el("div", "ap-swatches");
+	const colorRow = el$1("div", "ap-row");
+	colorRow.appendChild(el$1("span", "ap-label", "color"));
+	const swatches = el$1("div", "ap-swatches");
 	for (const tok of SWATCH_TOKENS) {
 		const btn = document.createElement("button");
 		btn.type = "button";
@@ -12179,12 +13715,12 @@ function renderTuner(container) {
 	swatches.appendChild(picker);
 	colorRow.appendChild(swatches);
 	container.appendChild(colorRow);
-	const formBlock = el("div", "ap-block");
-	const formHead = el("div", "ap-block-head");
-	formHead.appendChild(el("span", "ap-label", "formula"));
-	formHead.appendChild(el("code", "ap-eq", formulaMeta.equation));
+	const formBlock = el$1("div", "ap-block");
+	const formHead = el$1("div", "ap-block-head");
+	formHead.appendChild(el$1("span", "ap-label", "formula"));
+	formHead.appendChild(el$1("code", "ap-eq", formulaMeta.equation));
 	formBlock.appendChild(formHead);
-	const formChips = el("div", "ap-chips");
+	const formChips = el$1("div", "ap-chips");
 	for (const f of AGENT_FORMULAS) {
 		const b = document.createElement("button");
 		b.type = "button";
@@ -12219,12 +13755,12 @@ function renderTuner(container) {
 			step: .05
 		}
 	];
-	const sliderGrid = el("div", "ap-sliders");
+	const sliderGrid = el$1("div", "ap-sliders");
 	for (const s of sliders) {
-		const cell = el("label", "ap-slider-cell");
-		const top = el("span", "ap-slider-top");
-		top.appendChild(el("span", "", s.label));
-		const valEl = el("code", "", Number(cfg.params[s.key]).toFixed(2));
+		const cell = el$1("label", "ap-slider-cell");
+		const top = el$1("span", "ap-slider-top");
+		top.appendChild(el$1("span", "", s.label));
+		const valEl = el$1("code", "", Number(cfg.params[s.key]).toFixed(2));
 		top.appendChild(valEl);
 		cell.appendChild(top);
 		const range = document.createElement("input");
@@ -12237,14 +13773,18 @@ function renderTuner(container) {
 			const nextVal = Number(range.value);
 			valEl.textContent = nextVal.toFixed(2);
 			setAgent({ params: { [s.key]: nextVal } });
+			if (getAudioSettings().mode !== "off") auditionAgent(ctx.agent, {
+				short: true,
+				throttleMs: 140
+			});
 		});
 		cell.appendChild(range);
 		sliderGrid.appendChild(cell);
 	}
 	container.appendChild(sliderGrid);
-	const actBlock = el("div", "ap-block");
-	actBlock.appendChild(el("span", "ap-label", "task modulation"));
-	const actChips = el("div", "ap-chips");
+	const actBlock = el$1("div", "ap-block");
+	actBlock.appendChild(el$1("span", "ap-label", "task modulation"));
+	const actChips = el$1("div", "ap-chips");
 	for (const a of AGENT_ACTIVITIES) {
 		const b = document.createElement("button");
 		b.type = "button";
@@ -12306,18 +13846,35 @@ function renderAgentPod() {
 		drawAgentPodFrame();
 		return;
 	}
+	const announceKey = `${cfg.activity}|${cfg.task}`;
+	if (podBuilt && announceKey !== lastAnnouncedAgentKey) {
+		lastAnnouncedAgentKey = announceKey;
+		announce(describeAgentPlain(cfg));
+	} else if (!podBuilt) lastAnnouncedAgentKey = announceKey;
 	lastSig = sig;
 	podBuilt = true;
 	clear(pod);
-	const head = el("header", "ap-head");
-	const idGroup = el("div", "ap-id");
-	const led = el("span", "ap-led");
+	const head = el$1("header", "ap-head");
+	const idGroup = el$1("div", "ap-id");
+	const led = el$1("span", "ap-led");
 	idGroup.appendChild(led);
-	idGroup.appendChild(el("span", "ap-name", cfg.name));
-	idGroup.appendChild(el("span", "ap-activity", cfg.activity.toUpperCase()));
-	if (cfg.liveConnected) idGroup.appendChild(el("span", "ap-live-pill", "LIVE"));
+	idGroup.appendChild(el$1("span", "ap-name", cfg.name));
+	idGroup.appendChild(el$1("span", "ap-activity", cfg.activity.toUpperCase()));
+	if (cfg.liveConnected) idGroup.appendChild(el$1("span", "ap-live-pill", "LIVE"));
 	head.appendChild(idGroup);
-	const actions = el("div", "ap-actions");
+	const actions = el$1("div", "ap-actions");
+	const hearBtn = document.createElement("button");
+	hearBtn.type = "button";
+	hearBtn.className = "ap-ico-btn";
+	hearBtn.textContent = "♪";
+	hearBtn.title = "Hear this Agent Oscillator's waveform & activity (Shift+A)";
+	hearBtn.setAttribute("aria-label", `Hear ${cfg.name} oscillator voice`);
+	hearBtn.addEventListener("click", () => {
+		auditionAgent(ctx.agent, {
+			autoEnable: true,
+			announce: true
+		});
+	});
 	const tuneBtn = document.createElement("button");
 	tuneBtn.type = "button";
 	tuneBtn.className = configOpen ? "ap-ico-btn is-active" : "ap-ico-btn";
@@ -12344,6 +13901,7 @@ function renderAgentPod() {
 	closeBtn.textContent = "×";
 	closeBtn.title = "Hide floating agent oscillator (A)";
 	closeBtn.addEventListener("click", () => setAgent({ visible: false }));
+	actions.appendChild(hearBtn);
 	actions.appendChild(tuneBtn);
 	actions.appendChild(minBtn);
 	actions.appendChild(closeBtn);
@@ -12351,19 +13909,19 @@ function renderAgentPod() {
 	pod.appendChild(head);
 	attachDrag(head, pod);
 	if (!cfg.minimized) {
-		const screen = el("div", "ap-screen");
+		const screen = el$1("div", "ap-screen");
 		podCanvas = document.createElement("canvas");
 		podCanvas.className = "ap-canvas";
 		podCanvas.setAttribute("aria-label", `${cfg.name} oscillator (${cfg.formula}, ${cfg.activity})`);
 		screen.appendChild(podCanvas);
 		invalidateAgentPodSize();
-		const metaOverlay = el("div", "ap-screen-meta");
-		metaOverlay.appendChild(el("span", "ap-formula-tag", cfg.formula));
-		if (cfg.repo) metaOverlay.appendChild(el("span", "ap-repo-tag", cfg.repo));
+		const metaOverlay = el$1("div", "ap-screen-meta");
+		metaOverlay.appendChild(el$1("span", "ap-formula-tag", cfg.formula));
+		if (cfg.repo) metaOverlay.appendChild(el$1("span", "ap-repo-tag", cfg.repo));
 		screen.appendChild(metaOverlay);
 		pod.appendChild(screen);
-		const foot = el("div", "ap-foot");
-		foot.appendChild(el("span", "ap-task", cfg.task || "Standing by"));
+		const foot = el$1("div", "ap-foot");
+		foot.appendChild(el$1("span", "ap-task", cfg.task || "Standing by"));
 		const tourBtn = document.createElement("button");
 		tourBtn.type = "button";
 		tourBtn.className = ctx.tour?.active ? "ap-tour-btn is-active" : "ap-tour-btn";
@@ -12376,7 +13934,7 @@ function renderAgentPod() {
 		foot.appendChild(tourBtn);
 		pod.appendChild(foot);
 		if (configOpen) {
-			const tuner = el("section", "ap-tuner");
+			const tuner = el$1("section", "ap-tuner");
 			renderTuner(tuner);
 			pod.appendChild(tuner);
 		}
@@ -12440,15 +13998,15 @@ function renderTray() {
 	if (!ctx.view.tray) return;
 	clear(list);
 	if (!ctx.prs.length) {
-		list.appendChild(el("p", "tray-empty", "no open pull requests"));
+		list.appendChild(el$1("p", "tray-empty", "no open pull requests"));
 		return;
 	}
 	for (const pr of ctx.prs) {
-		const row = el("div", "tray-row");
-		const title = el("div", "tray-title");
-		title.appendChild(el("span", "tray-num", `#${pr.pr.number}`));
-		title.appendChild(el("span", "tray-name", pr.pr.title));
-		const actions = el("div", "tray-actions");
+		const row = el$1("div", "tray-row");
+		const title = el$1("div", "tray-title");
+		title.appendChild(el$1("span", "tray-num", `#${pr.pr.number}`));
+		title.appendChild(el$1("span", "tray-name", pr.pr.title));
+		const actions = el$1("div", "tray-actions");
 		const focus = document.createElement("button");
 		focus.type = "button";
 		focus.className = "op";
@@ -12465,17 +14023,17 @@ function renderTray() {
 		});
 		actions.appendChild(focus);
 		actions.appendChild(copy);
-		const meta = el("div", "tray-meta");
-		meta.appendChild(el("span", "", `ref ${pr.ref.name}`));
-		meta.appendChild(el("span", pr.stale ? "stale" : "", `${pr.ageDays.toFixed(1)}d`));
-		meta.appendChild(el("span", "", `${pr.commits} commits`));
-		meta.appendChild(el("span", "", `±${pr.churn} churn`));
-		meta.appendChild(el("span", "", REVIEW[pr.pr.review] ?? pr.pr.review));
-		meta.appendChild(el("span", pr.pr.checks === "failing" ? "stale" : "", CHECKS[pr.pr.checks] ?? pr.pr.checks));
-		if (pr.pr.conflicts) meta.appendChild(el("span", "stale", "conflict"));
-		if (pr.pr.draft) meta.appendChild(el("span", "", "draft"));
-		if (pr.agentAuthored) meta.appendChild(el("span", "agent", "◈ agent"));
-		if (pr.stale) meta.appendChild(el("span", "stale", "stale"));
+		const meta = el$1("div", "tray-meta");
+		meta.appendChild(el$1("span", "", `ref ${pr.ref.name}`));
+		meta.appendChild(el$1("span", pr.stale ? "stale" : "", `${pr.ageDays.toFixed(1)}d`));
+		meta.appendChild(el$1("span", "", `${pr.commits} commits`));
+		meta.appendChild(el$1("span", "", `±${pr.churn} churn`));
+		meta.appendChild(el$1("span", "", REVIEW[pr.pr.review] ?? pr.pr.review));
+		meta.appendChild(el$1("span", pr.pr.checks === "failing" ? "stale" : "", CHECKS[pr.pr.checks] ?? pr.pr.checks));
+		if (pr.pr.conflicts) meta.appendChild(el$1("span", "stale", "conflict"));
+		if (pr.pr.draft) meta.appendChild(el$1("span", "", "draft"));
+		if (pr.agentAuthored) meta.appendChild(el$1("span", "agent", "◈ agent"));
+		if (pr.stale) meta.appendChild(el$1("span", "stale", "stale"));
 		row.appendChild(title);
 		row.appendChild(actions);
 		row.appendChild(meta);
@@ -12825,7 +14383,7 @@ function renderPrQueue() {
 	if (!host || !ctx.prs) return;
 	clear(host);
 	if (!ctx.prs.length) {
-		host.appendChild(el("span", "pr-queue-empty", "queue clear"));
+		host.appendChild(el$1("span", "pr-queue-empty", "queue clear"));
 		return;
 	}
 	ctx.prs.forEach((pr, idx) => {
@@ -12834,10 +14392,10 @@ function renderPrQueue() {
 		btn.className = pr.stale ? "pr-pill is-stale" : "pr-pill";
 		if (ctx.view?.focusRef === pr.ref.id) btn.classList.add("is-active");
 		btn.title = `${pr.pr.title} (${Math.round(pr.ageDays)}d · ${pr.pr.review})`;
-		btn.appendChild(el("span", "pr-pill-idx", String(idx + 1).padStart(2, "0")));
-		btn.appendChild(el("span", "pr-pill-num", `#${pr.pr.number}`));
-		btn.appendChild(el("span", "pr-pill-ref", pr.ref.name));
-		btn.appendChild(el("span", "pr-pill-age", `${Math.round(pr.ageDays)}d`));
+		btn.appendChild(el$1("span", "pr-pill-idx", String(idx + 1).padStart(2, "0")));
+		btn.appendChild(el$1("span", "pr-pill-num", `#${pr.pr.number}`));
+		btn.appendChild(el$1("span", "pr-pill-ref", pr.ref.name));
+		btn.appendChild(el$1("span", "pr-pill-age", `${Math.round(pr.ageDays)}d`));
 		btn.addEventListener("click", () => focusPr(pr));
 		host.appendChild(btn);
 	});
@@ -12924,8 +14482,8 @@ function buildThemeMenu() {
 		button.dataset.theme = theme.id;
 		button.setAttribute("role", "menuitemradio");
 		button.title = theme.note;
-		const label = el("span", "", theme.label);
-		const dots = el("span", "theme-dots");
+		const label = el$1("span", "", theme.label);
+		const dots = el$1("span", "theme-dots");
 		for (const color of [
 			theme.tokens.ok,
 			theme.tokens.open,
@@ -12988,8 +14546,8 @@ function showCartridgeBanner(bundle, sourceLabel) {
 		return;
 	}
 	banner.hidden = false;
-	banner.appendChild(el("span", "cartridge-banner-dot"));
-	banner.appendChild(el("span", "cartridge-banner-text", `REBOOTED ${bundle.repoName} · ${bundle.files.length} verified files (CRC ${bundle.crc16}) from ${sourceLabel}`));
+	banner.appendChild(el$1("span", "cartridge-banner-dot"));
+	banner.appendChild(el$1("span", "cartridge-banner-text", `REBOOTED ${bundle.repoName} · ${bundle.files.length} verified files (CRC ${bundle.crc16}) from ${sourceLabel}`));
 	if (isDesktopRuntime()) {
 		const unpackBtn = document.createElement("button");
 		unpackBtn.type = "button";
@@ -13450,7 +15008,9 @@ function createBridge() {
 			"steer",
 			"loadDocument",
 			"agentOscillator",
-			"gesture"
+			"gesture",
+			"audio",
+			"stimulusField"
 		],
 		getState() {
 			const st = getState();
@@ -13692,6 +15252,49 @@ function createBridge() {
 			stopGesture();
 			return ok({ gesture: null });
 		},
+		getAudio() {
+			return ok(getAudioSettings());
+		},
+		setAudio(patch) {
+			return ok(setAudioSettings(patch ?? {}));
+		},
+		playAudioGlance(opts) {
+			if (!ctx.doc || !ctx.window) return fail("NOT_READY", "no repository loaded");
+			return ok(playAudioGlance({
+				autoEnable: true,
+				durationSec: opts?.durationSec,
+				speak: opts?.speak
+			}) ?? { events: 0 });
+		},
+		auditionAgent() {
+			auditionAgent(ctx.agent, {
+				autoEnable: true,
+				announce: true
+			});
+			return ok({
+				agent: ctx.agent.name,
+				formula: ctx.agent.formula,
+				activity: ctx.agent.activity
+			});
+		},
+		/**
+		* Sparse `[0..1]` tactile stimulus projection: `0` = flat resting surface,
+		* `> 0` = active green information emerging into 3D.
+		*/
+		getStimulusField(opts) {
+			if (!ctx.slots?.length) return fail("NOT_READY", "no repository loaded");
+			const cols = typeof opts?.cols === "number" ? opts.cols : 32;
+			const repoField = Array.from(stimulusFieldFromSlots(ctx.slots), (v) => Number(v.toFixed(4)));
+			const agentSlice = evaluateAgentSlice(ctx.agent, .25, ctx.morph || 0, 64);
+			const agentField = Array.from(stimulusFieldFromSlice(agentSlice, cols), (v) => Number(v.toFixed(4)));
+			return ok({
+				cols: repoField.length,
+				repo: repoField,
+				agent: agentField,
+				agentActivity: ctx.agent.activity,
+				openPrs: ctx.prs.length
+			});
+		},
 		/**
 		* Atomic single-render live update: applies doc, sync radar, repo shelf,
 		* and agent state in ONE pass so switching repos produces zero stutter.
@@ -13838,6 +15441,14 @@ function createBridge() {
 				});
 				case "getGesture": return api.getGesture();
 				case "stopGesture": return api.stopGesture();
+				case "getAudio": return api.getAudio();
+				case "setAudio": return api.setAudio(p);
+				case "playAudioGlance": return api.playAudioGlance({
+					durationSec: typeof p.durationSec === "number" ? p.durationSec : void 0,
+					speak: typeof p.speak === "boolean" ? p.speak : void 0
+				});
+				case "auditionAgent": return api.auditionAgent();
+				case "getStimulusField": return api.getStimulusField({ cols: typeof p.cols === "number" ? p.cols : void 0 });
 				case "openWorkingTreeDiff": return api.openWorkingTreeDiff(typeof p.file === "string" ? p.file : void 0);
 				case "openFilePreview": return api.openFilePreview(typeof p.path === "string" ? p.path : typeof p.filePath === "string" ? p.filePath : "");
 				case "startTour": return api.startTour({
@@ -14536,29 +16147,29 @@ function renderTree(force = false) {
 	clear(host);
 	if (ctx.liveSync) {
 		const wt = ctx.liveSync.workingTree;
-		const burn = el("div", wt.clean ? "tree-burn is-clean" : wt.conflicted > 0 ? "tree-burn is-risk" : "tree-burn is-dirty");
+		const burn = el$1("div", wt.clean ? "tree-burn is-clean" : wt.conflicted > 0 ? "tree-burn is-risk" : "tree-burn is-dirty");
 		const burnHead = document.createElement("button");
 		burnHead.type = "button";
 		burnHead.className = "tree-burn-head";
 		burnHead.title = "Inspect live uncommitted working-tree files in Diff view";
-		const burnLeft = el("span", "tree-burn-title");
-		burnLeft.appendChild(el("span", "tree-burn-dot"));
-		burnLeft.appendChild(el("span", "", "BURN TRAY"));
+		const burnLeft = el$1("span", "tree-burn-title");
+		burnLeft.appendChild(el$1("span", "tree-burn-dot"));
+		burnLeft.appendChild(el$1("span", "", "BURN TRAY"));
 		burnHead.appendChild(burnLeft);
-		burnHead.appendChild(el("span", "tree-burn-badge", wt.clean ? "clean" : `${wt.dirtyCount} dirty`));
+		burnHead.appendChild(el$1("span", "tree-burn-badge", wt.clean ? "clean" : `${wt.dirtyCount} dirty`));
 		burnHead.addEventListener("click", () => openWorkingTreeDiff());
 		burn.appendChild(burnHead);
 		const summaryLine = wt.clean ? `Synced with HEAD (${ctx.liveSync.headRef})` : `${wt.staged} staged · ${wt.modified} mod · ${wt.untracked} new`;
-		burn.appendChild(el("div", "tree-burn-sub", summaryLine));
+		burn.appendChild(el$1("div", "tree-burn-sub", summaryLine));
 		if (!wt.clean && wt.files.length) {
-			const fWrap = el("div", "tree-burn-files");
+			const fWrap = el$1("div", "tree-burn-files");
 			for (const f of wt.files.slice(0, 5)) {
 				const fBtn = document.createElement("button");
 				fBtn.type = "button";
 				fBtn.className = "tree-burn-file";
 				fBtn.title = `${f.state}: ${f.path}`;
-				fBtn.appendChild(el("span", "tree-burn-code", f.code));
-				fBtn.appendChild(el("span", "tree-burn-path", f.path));
+				fBtn.appendChild(el$1("span", "tree-burn-code", f.code));
+				fBtn.appendChild(el$1("span", "tree-burn-path", f.path));
 				fBtn.addEventListener("click", () => openWorkingTreeDiff(f.path));
 				fWrap.appendChild(fBtn);
 			}
@@ -14575,23 +16186,23 @@ function renderTree(force = false) {
 		host.appendChild(burn);
 	}
 	if (ctx.liveRepos && ctx.liveRepos.length > 0) {
-		const repoGroup = el("div", "tree-group tree-repos");
+		const repoGroup = el$1("div", "tree-group tree-repos");
 		const isCollapsed = collapsed.has("repos");
 		const rHead = document.createElement("button");
 		rHead.type = "button";
 		rHead.className = "tree-folder";
 		rHead.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
-		rHead.appendChild(el("span", "tree-caret", isCollapsed ? "▸" : "▾"));
+		rHead.appendChild(el$1("span", "tree-caret", isCollapsed ? "▸" : "▾"));
 		rHead.appendChild(makeSvgIcon("folder"));
-		rHead.appendChild(el("span", "tree-label", "Repositories"));
-		rHead.appendChild(el("span", "tree-count", String(ctx.liveRepos.length)));
+		rHead.appendChild(el$1("span", "tree-label", "Repositories"));
+		rHead.appendChild(el$1("span", "tree-count", String(ctx.liveRepos.length)));
 		rHead.addEventListener("click", () => {
 			if (collapsed.has("repos")) collapsed.delete("repos");
 			else collapsed.add("repos");
 			renderTree(true);
 		});
 		if (isDesktopRuntime()) {
-			const headRow = el("div", "tree-folder-bar");
+			const headRow = el$1("div", "tree-folder-bar");
 			headRow.appendChild(rHead);
 			const mountBtn = document.createElement("button");
 			mountBtn.type = "button";
@@ -14607,27 +16218,27 @@ function renderTree(force = false) {
 			repoGroup.appendChild(headRow);
 		} else repoGroup.appendChild(rHead);
 		if (!isCollapsed) {
-			const rList = el("div", "tree-list");
+			const rList = el$1("div", "tree-list");
 			for (const repo of ctx.liveRepos) {
 				const isCurrent = ctx.liveSync && repo.repoPath === ctx.liveSync.repoPath;
 				const isLoading = ctx.loadingRepo === repo.repoPath;
-				const row = el("div", isCurrent ? "tree-row is-active" : isLoading ? "tree-row is-loading" : "tree-row");
+				const row = el$1("div", isCurrent ? "tree-row is-active" : isLoading ? "tree-row is-loading" : "tree-row");
 				const btn = document.createElement("button");
 				btn.type = "button";
 				btn.className = "tree-item";
 				btn.title = repo.unborn ? `${repo.repoName} (no commits yet)\n${repo.repoPath}` : `${repo.repoName} (${repo.headRef}) — ${repo.syncState}\n${repo.repoPath}`;
-				const led = el("span", repo.unborn ? "tree-repo-led is-muted" : repo.syncState === "conflict" ? "tree-repo-led is-risk" : repo.syncState === "synced" ? "tree-repo-led is-ok" : "tree-repo-led is-warn");
+				const led = el$1("span", repo.unborn ? "tree-repo-led is-muted" : repo.syncState === "conflict" ? "tree-repo-led is-risk" : repo.syncState === "synced" ? "tree-repo-led is-ok" : "tree-repo-led is-warn");
 				btn.appendChild(led);
-				btn.appendChild(el("span", "tree-item-name", repo.repoName));
+				btn.appendChild(el$1("span", "tree-item-name", repo.repoName));
 				const srv = ctx.serverStatuses?.[String(repo.repoPath || "").toLowerCase()];
 				if (srv && (srv.status === "running" || srv.status === "starting")) {
 					const srvLabel = srv.port ? `:${srv.port}` : "srv";
-					const srvBadge = el("span", srv.status === "running" ? "tree-srv-pill is-live" : "tree-srv-pill is-starting", srvLabel);
+					const srvBadge = el$1("span", srv.status === "running" ? "tree-srv-pill is-live" : "tree-srv-pill is-starting", srvLabel);
 					srvBadge.title = srv.url ? `Server ${srv.status}: ${srv.url}` : `Server ${srv.status}: ${srv.command || srv.label}`;
 					btn.appendChild(srvBadge);
 				}
 				const tagText = isLoading ? "…" : repo.unborn ? "empty" : repo.summary?.dirtyCount > 0 ? `${repo.summary.dirtyCount}d` : repo.summary?.totalAhead > 0 ? `↑${repo.summary.totalAhead}` : repo.summary?.totalBehind > 0 ? `↓${repo.summary.totalBehind}` : repo.syncState === "synced" ? "ok" : repo.syncState;
-				btn.appendChild(el("span", repo.unborn ? "tree-sync-pill" : repo.syncState === "synced" ? "tree-sync-pill is-ok" : "tree-sync-pill is-warn", tagText));
+				btn.appendChild(el$1("span", repo.unborn ? "tree-sync-pill" : repo.syncState === "synced" ? "tree-sync-pill is-ok" : "tree-sync-pill is-warn", tagText));
 				btn.addEventListener("click", () => {
 					if (repo.unborn) {
 						announce(`${repo.repoName} has no commits yet`);
@@ -14664,7 +16275,7 @@ function renderTree(force = false) {
 	const presetItems = items.filter((it) => it.category === "presets");
 	const branchItems = items.filter((it) => it.category === "branches");
 	const authorItems = items.filter((it) => it.category === "authors");
-	const topNav = el("div", "tree-top");
+	const topNav = el$1("div", "tree-top");
 	const topCats = [{
 		id: "favorites",
 		label: "Favorites",
@@ -14682,8 +16293,8 @@ function renderTree(force = false) {
 		row.className = "tree-cat";
 		if (ctx.browserOpen && ctx.treeCategory === cat.id) row.classList.add("is-active");
 		row.appendChild(makeSvgIcon(cat.icon));
-		row.appendChild(el("span", "tree-label", cat.label));
-		row.appendChild(el("span", "tree-count", String(cat.count)));
+		row.appendChild(el$1("span", "tree-label", cat.label));
+		row.appendChild(el$1("span", "tree-count", String(cat.count)));
 		row.addEventListener("click", () => {
 			ctx.diffOpen = false;
 			ctx.diffTarget = "commit";
@@ -14725,18 +16336,18 @@ function renderTree(force = false) {
 		}
 	];
 	for (const sec of sections) {
-		const group = el("div", "tree-group");
+		const group = el$1("div", "tree-group");
 		const isCollapsed = collapsed.has(sec.id);
 		const head = document.createElement("button");
 		head.type = "button";
 		head.className = "tree-folder";
 		if (ctx.browserOpen && ctx.treeCategory === sec.id) head.classList.add("is-active");
 		head.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
-		const caret = el("span", "tree-caret", isCollapsed ? "▸" : "▾");
+		const caret = el$1("span", "tree-caret", isCollapsed ? "▸" : "▾");
 		head.appendChild(caret);
 		head.appendChild(makeSvgIcon(sec.icon));
-		head.appendChild(el("span", "tree-label", sec.label));
-		head.appendChild(el("span", "tree-count", String(sec.list.length)));
+		head.appendChild(el$1("span", "tree-label", sec.label));
+		head.appendChild(el$1("span", "tree-count", String(sec.list.length)));
 		head.addEventListener("click", (event) => {
 			if (ctx.browserOpen) {
 				ctx.treeCategory = sec.id;
@@ -14766,37 +16377,37 @@ function renderTree(force = false) {
 		});
 		group.appendChild(head);
 		if (!isCollapsed) {
-			const list = el("div", "tree-list");
+			const list = el$1("div", "tree-list");
 			for (const item of sec.list) {
 				const active = sec.id === "contents" ? ctx.diffOpen && ctx.diffTarget === "file" && ctx.diffFile === item.name : ctx.view.query === item.query;
-				const row = el("div", "tree-row");
+				const row = el$1("div", "tree-row");
 				if (active) row.classList.add("is-active");
 				const btn = document.createElement("button");
 				btn.type = "button";
 				btn.className = "tree-item";
 				btn.title = `${item.name} (${item.query || "all commits"}) — ${item.count} commits`;
 				if (sec.id === "branches") {
-					const sw = el("span", "tree-dot");
+					const sw = el$1("span", "tree-dot");
 					const col = item.kind === "trunk" ? ctx.palette.ok : ctx.palette.identity[item.colorKey] ?? ctx.palette.ok;
 					sw.style.setProperty("--sw", col);
 					btn.appendChild(sw);
 				} else if (sec.id === "contents") btn.appendChild(makeSvgIcon(item.kind === "folder" ? "folder" : "wave"));
 				else if (sec.id === "authors") btn.appendChild(makeSvgIcon(item.kind === "agent" ? "agent" : "user"));
 				else btn.appendChild(makeSvgIcon("wave"));
-				btn.appendChild(el("span", "tree-item-name", item.name));
-				if (sec.id === "contents" && item.dirty) btn.appendChild(el("span", "tree-sync-pill is-warn", "mod"));
+				btn.appendChild(el$1("span", "tree-item-name", item.name));
+				if (sec.id === "contents" && item.dirty) btn.appendChild(el$1("span", "tree-sync-pill is-warn", "mod"));
 				if (item.prTag) {
-					const badge = el("span", item.stale ? "tree-pr is-stale" : "tree-pr", item.prTag);
+					const badge = el$1("span", item.stale ? "tree-pr is-stale" : "tree-pr", item.prTag);
 					btn.appendChild(badge);
 				}
 				if (sec.id === "branches") {
 					const bSync = branchSyncByName.get(item.name);
 					if (bSync) {
 						const deltaText = bSync.localOnly ? "local" : bSync.ahead || bSync.behind ? `${bSync.ahead ? `↑${bSync.ahead}` : ""}${bSync.behind ? `↓${bSync.behind}` : ""}` : "";
-						if (deltaText) btn.appendChild(el("span", "tree-sync-pill is-warn", deltaText));
+						if (deltaText) btn.appendChild(el$1("span", "tree-sync-pill is-warn", deltaText));
 					}
 				}
-				btn.appendChild(el("span", "tree-count", String(item.count)));
+				btn.appendChild(el$1("span", "tree-count", String(item.count)));
 				btn.addEventListener("click", () => selectCatalogItem(item, { leaveBrowser: true }));
 				if (sec.id !== "contents") btn.addEventListener("dblclick", () => selectCatalogItem(item, { openStage: true }));
 				const pin = document.createElement("button");
@@ -14872,14 +16483,14 @@ function renderBrowserGrid() {
 		branches: "Branches",
 		authors: "Authors"
 	};
-	const head = el("header", "browser-head");
-	const headLeft = el("div", "browser-head-title");
+	const head = el$1("header", "browser-head");
+	const headLeft = el$1("div", "browser-head-title");
 	headLeft.appendChild(makeSvgIcon(cat === "favorites" ? "heart-fill" : "folder"));
-	const meta = el("div", "browser-head-text");
-	meta.appendChild(el("h2", "", titles[cat] ?? "Wavetables"));
+	const meta = el$1("div", "browser-head-text");
+	meta.appendChild(el$1("h2", "", titles[cat] ?? "Wavetables"));
 	const liveTree = ctx.liveSync?.tree;
 	const repoBits = liveTree ? `${ctx.liveSync.headRef} · ${ctx.doc?.commits.length ?? 0} commits · ${liveTree.totalFiles} files on disk · ${ctx.liveSync.syncState}` : `${filtered.length} ${filtered.length === 1 ? "wavetable" : "wavetables"} · click to load · double-click to inspect`;
-	meta.appendChild(el("p", "", repoBits));
+	meta.appendChild(el$1("p", "", repoBits));
 	headLeft.appendChild(meta);
 	head.appendChild(headLeft);
 	const pillIds = all.some((it) => it.category === "contents") ? [
@@ -14896,7 +16507,7 @@ function renderBrowserGrid() {
 		"branches",
 		"authors"
 	];
-	const pills = el("div", "browser-pills");
+	const pills = el$1("div", "browser-pills");
 	for (const id of pillIds) {
 		const p = document.createElement("button");
 		p.type = "button";
@@ -14911,12 +16522,12 @@ function renderBrowserGrid() {
 	}
 	head.appendChild(pills);
 	host.appendChild(head);
-	const grid = el("div", "browser-grid");
+	const grid = el$1("div", "browser-grid");
 	host.appendChild(grid);
 	filtered.forEach((item, index) => {
 		const active = ctx.view.query === item.query;
 		const isFav = ctx.favorites.has(item.query);
-		const tile = el("article", "wt-tile");
+		const tile = el$1("article", "wt-tile");
 		if (active) tile.classList.add("is-active");
 		const canvas = document.createElement("canvas");
 		canvas.className = "wt-thumb";
@@ -14938,7 +16549,7 @@ function renderBrowserGrid() {
 				drawBrowserFrames(false);
 			}
 		});
-		const caption = el("div", "wt-caption");
+		const caption = el$1("div", "wt-caption");
 		const favBtn = document.createElement("button");
 		favBtn.type = "button";
 		favBtn.className = isFav ? "wt-heart is-fav" : "wt-heart";
@@ -14949,9 +16560,9 @@ function renderBrowserGrid() {
 			event.stopPropagation();
 			toggleFavorite(item.query);
 		});
-		const info = el("div", "wt-info");
-		info.appendChild(el("span", "wt-name", item.name));
-		info.appendChild(el("span", "wt-sub", `${item.subtitle} · ${item.count}`));
+		const info = el$1("div", "wt-info");
+		info.appendChild(el$1("span", "wt-name", item.name));
+		info.appendChild(el$1("span", "wt-sub", `${item.subtitle} · ${item.count}`));
 		caption.appendChild(favBtn);
 		caption.appendChild(info);
 		tile.appendChild(hit);
@@ -14966,7 +16577,7 @@ function renderBrowserGrid() {
 			color
 		});
 	});
-	if (!filtered.length) grid.appendChild(el("p", "browser-empty", "No favorites yet — click a heart to pin a wavetable here."));
+	if (!filtered.length) grid.appendChild(el$1("p", "browser-empty", "No favorites yet — click a heart to pin a wavetable here."));
 	else drawBrowserFrames(true);
 }
 // src/render/rack.js
@@ -15261,17 +16872,17 @@ function renderRack() {
 		const selected = ctx.view.query === module.query;
 		const color = ctx.palette.identity[module.colorKey] ?? ctx.palette.ok;
 		const osc = getOscParams(module.query);
-		const card = el("article", "module");
+		const card = el$1("article", "module");
 		card.style.setProperty("--sw", color);
 		if (selected) card.classList.add("is-selected");
-		const topbar = el("header", "module-bar");
-		const led = el("span", "osc-led");
+		const topbar = el$1("header", "module-bar");
+		const led = el$1("span", "osc-led");
 		led.style.setProperty("--sw", color);
 		topbar.appendChild(led);
-		topbar.appendChild(el("span", "module-osc", label(index)));
-		const diffBadge = el("span", "module-diff", "");
+		topbar.appendChild(el$1("span", "module-osc", label(index)));
+		const diffBadge = el$1("span", "module-diff", "");
 		topbar.appendChild(diffBadge);
-		const barActions = el("div", "module-bar-actions");
+		const barActions = el$1("div", "module-bar-actions");
 		const open = document.createElement("button");
 		open.type = "button";
 		open.className = "osc-btn";
@@ -15299,14 +16910,14 @@ function renderRack() {
 		barActions.appendChild(open);
 		barActions.appendChild(remove);
 		topbar.appendChild(barActions);
-		const sourceRow = el("div", "module-source");
+		const sourceRow = el$1("div", "module-source");
 		const nameBtn = document.createElement("button");
 		nameBtn.type = "button";
 		nameBtn.className = "module-name-btn";
 		nameBtn.setAttribute("aria-pressed", selected ? "true" : "false");
 		nameBtn.title = `${module.name} (${module.query || "all commits"}) — click to solo as diff baseline`;
-		nameBtn.appendChild(el("span", "module-name", module.name));
-		nameBtn.appendChild(el("span", "module-count", String(count)));
+		nameBtn.appendChild(el$1("span", "module-name", module.name));
+		nameBtn.appendChild(el$1("span", "module-count", String(count)));
 		nameBtn.addEventListener("click", () => {
 			if (!ctx.view || !ctx.model) return;
 			const focused = focusFirstMatch(ctx.model, {
@@ -15340,17 +16951,17 @@ function renderRack() {
 		sourceRow.appendChild(nameBtn);
 		sourceRow.appendChild(prevSrc);
 		sourceRow.appendChild(nextSrc);
-		const meterTrack = el("div", "module-meter");
-		const meterFill = el("div", "module-meter-fill");
+		const meterTrack = el$1("div", "module-meter");
+		const meterFill = el$1("div", "module-meter-fill");
 		meterFill.style.setProperty("--sw", color);
 		meterTrack.appendChild(meterFill);
-		const viewport = el("div", "module-viewport");
+		const viewport = el$1("div", "module-viewport");
 		const canvas = document.createElement("canvas");
 		canvas.className = "module-wave";
 		canvas.setAttribute("aria-hidden", "true");
 		viewport.appendChild(canvas);
-		const posBadge = el("span", "osc-pos-readout", "");
-		const sliceStats = el("span", "osc-slice-stats", "");
+		const posBadge = el$1("span", "osc-pos-readout", "");
+		const sliceStats = el$1("span", "osc-slice-stats", "");
 		viewport.appendChild(posBadge);
 		viewport.appendChild(sliceStats);
 		let drag = null;
@@ -15401,7 +17012,7 @@ function renderRack() {
 			setView(expandModule(ctx.view, module));
 			startDepthScan();
 		});
-		const deck = el("div", "module-deck");
+		const deck = el$1("div", "module-deck");
 		const posKnob = createKnob({
 			label: "WT POS",
 			value: ctx.rackSync ? liveWtPos() : osc.pos ?? liveWtPos(),
@@ -15452,8 +17063,8 @@ function renderRack() {
 		deck.appendChild(posKnob.el);
 		deck.appendChild(depthKnob.el);
 		deck.appendChild(smoothKnob.el);
-		const foot = el("footer", "module-foot");
-		foot.appendChild(el("code", "module-query", module.query || "all commits"));
+		const foot = el$1("footer", "module-foot");
+		foot.appendChild(el$1("code", "module-query", module.query || "all commits"));
 		const expandBtn = document.createElement("button");
 		expandBtn.type = "button";
 		expandBtn.className = "op op-xs";
@@ -15491,8 +17102,8 @@ function renderRack() {
 		add.type = "button";
 		add.className = "module-add";
 		add.title = "Pin the current find as a new oscillator";
-		add.appendChild(el("span", "module-add-plus", "+"));
-		add.appendChild(el("span", "module-add-label", "add osc"));
+		add.appendChild(el$1("span", "module-add-plus", "+"));
+		add.appendChild(el$1("span", "module-add-label", "add osc"));
 		add.addEventListener("click", pinCurrent);
 		rack.appendChild(add);
 	}
@@ -15561,8 +17172,8 @@ function ensureStripCells(host) {
 		cell.type = "button";
 		cell.className = "slot";
 		cell.dataset.k = String(k);
-		const dateEl = el("span", "slot-date", "");
-		const meter = el("span", "slot-meter");
+		const dateEl = el$1("span", "slot-date", "");
+		const meter = el$1("span", "slot-meter");
 		meter.setAttribute("aria-hidden", "true");
 		const ticks = new Array(8);
 		for (let i = 0; i < 8; i++) {
@@ -15570,7 +17181,7 @@ function ensureStripCells(host) {
 			meter.appendChild(tick);
 			ticks[i] = tick;
 		}
-		const countEl = el("span", "slot-count", "");
+		const countEl = el$1("span", "slot-count", "");
 		cell.appendChild(dateEl);
 		cell.appendChild(meter);
 		cell.appendChild(countEl);
@@ -15653,7 +17264,10 @@ function initStrip() {
 		if (!(cell instanceof HTMLElement) || cell.disabled || !ctx.view) return;
 		const slot = ctx.slots[Number(cell.dataset.k)];
 		if (!slot || !slot.newest) return;
-		if (ctx.view.focusSha !== slot.newest.sha) setView(focusSlot(ctx.view, slot));
+		if (ctx.view.focusSha !== slot.newest.sha) {
+			setView(focusSlot(ctx.view, slot));
+			playSlotGrain(slot, Number(cell.dataset.k), 32);
+		}
 	};
 	host.addEventListener("pointerdown", (event) => {
 		if (event.button !== 0) return;
@@ -15670,6 +17284,7 @@ function initStrip() {
 		const slot = ctx.slots[Number(cell.dataset.k)];
 		if (!slot) return;
 		setView(focusSlot(ctx.view, slot));
+		playSlotGrain(slot, Number(cell.dataset.k), 32);
 	});
 	host.addEventListener("dblclick", (event) => {
 		const target = event.target;
@@ -15725,6 +17340,7 @@ function initCanvasPointer() {
 		const slot = ctx.slots[k];
 		if (!slot) return;
 		setView(focusSlot(ctx.view, slot));
+		playSlotGrain(slot, k, 32);
 	});
 }
 // src/render/tension.js
@@ -16022,7 +17638,7 @@ function initTension(nextHandlers) {
 var lastCommitCardKey = "";
 var lastTensionSummaryKey = "";
 function stat(text, className) {
-	return el("span", className || "", text);
+	return el$1("span", className || "", text);
 }
 function reviewLabel(value) {
 	return {
@@ -16134,9 +17750,9 @@ function renderTensionSummary() {
 		host.textContent = "no open pull requests";
 		return;
 	}
-	host.appendChild(el("span", "", `tension ${max.toFixed(2)}`));
-	host.appendChild(el("span", "", `${ctx.prs.length} open`));
-	if (stale) host.appendChild(el("span", "risk", `${stale} stale`));
+	host.appendChild(el$1("span", "", `tension ${max.toFixed(2)}`));
+	host.appendChild(el$1("span", "", `${ctx.prs.length} open`));
+	if (stale) host.appendChild(el$1("span", "risk", `${stale} stale`));
 }
 function initReadout() {
 	const copy = document.getElementById("copyCommit");
@@ -16160,7 +17776,7 @@ function renderLegend() {
 	clear(host);
 	for (const ref of ctx.model.doc.refs) {
 		const visible = ctx.view.refs.includes(ref.id);
-		const item = el("div", "legend-item");
+		const item = el$1("div", "legend-item");
 		if (!visible) item.classList.add("is-hidden");
 		if (ctx.view.lens.agents && !refHasAgent(ctx.model, ref.id)) item.classList.add("is-dimmed");
 		const focus = document.createElement("button");
@@ -16168,11 +17784,11 @@ function renderLegend() {
 		focus.className = "legend-focus";
 		focus.setAttribute("aria-pressed", ctx.view.focusRef === ref.id ? "true" : "false");
 		focus.title = `${ref.name} · ${ref.kind}` + (ref.pr ? ` · PR #${ref.pr.number} ${ref.pr.state}` : " · no pull request");
-		const swatch = el("span", "legend-swatch");
+		const swatch = el$1("span", "legend-swatch");
 		swatch.style.setProperty("--sw", identityOf(ref));
 		focus.appendChild(swatch);
-		focus.appendChild(el("span", "legend-name", ref.name));
-		if (ref.pr && (ref.pr.state === "open" || ref.pr.state === "draft")) focus.appendChild(el("span", "legend-pr", "●"));
+		focus.appendChild(el$1("span", "legend-name", ref.name));
+		if (ref.pr && (ref.pr.state === "open" || ref.pr.state === "draft")) focus.appendChild(el$1("span", "legend-pr", "●"));
 		focus.addEventListener("click", () => {
 			setView(focusRefView(ctx.model, showRef(ctx.view, ref.id), ref));
 		});
@@ -16478,26 +18094,26 @@ function renderSyncPopover() {
 	const repoPath = sync.repoPath;
 	const wt = sync.workingTree;
 	const busy = ctx.syncPanel.busy;
-	const head = el("div", "sync-pop-head");
-	const titleWrap = el("div", "sync-pop-title");
-	titleWrap.appendChild(el("span", "sync-pop-repo", sync.repoName));
-	titleWrap.appendChild(el("span", "sync-pop-branch", sync.headRef));
+	const head = el$1("div", "sync-pop-head");
+	const titleWrap = el$1("div", "sync-pop-title");
+	titleWrap.appendChild(el$1("span", "sync-pop-repo", sync.repoName));
+	titleWrap.appendChild(el$1("span", "sync-pop-branch", sync.headRef));
 	head.appendChild(titleWrap);
-	head.appendChild(el("span", `sync-pop-pill is-${tone}`, statusPillText$1(sync)));
+	head.appendChild(el$1("span", `sync-pop-pill is-${tone}`, statusPillText$1(sync)));
 	pop.appendChild(head);
-	const body = el("div", "sync-pop-body");
+	const body = el$1("div", "sync-pop-body");
 	if (wt && !wt.clean && wt.files.length > 0) {
-		const fileList = el("div", "sync-pop-files");
+		const fileList = el$1("div", "sync-pop-files");
 		for (const f of wt.files.slice(0, 5)) {
-			const row = el("div", "sync-pop-file");
-			row.appendChild(el("span", "sync-pop-code", f.code));
-			row.appendChild(el("span", "sync-pop-path", f.path));
+			const row = el$1("div", "sync-pop-file");
+			row.appendChild(el$1("span", "sync-pop-code", f.code));
+			row.appendChild(el$1("span", "sync-pop-path", f.path));
 			fileList.appendChild(row);
 		}
-		if (wt.files.length > 5) fileList.appendChild(el("div", "sync-pop-more", `+${wt.files.length - 5} more changed files`));
+		if (wt.files.length > 5) fileList.appendChild(el$1("div", "sync-pop-more", `+${wt.files.length - 5} more changed files`));
 		body.appendChild(fileList);
 		if (!customEdited.has(repoPath) || !draftMessages.has(repoPath)) draftMessages.set(repoPath, defaultCommitMessage(sync));
-		const msgWrap = el("div", "sync-pop-msg-wrap");
+		const msgWrap = el$1("div", "sync-pop-msg-wrap");
 		const input = document.createElement("input");
 		input.id = "syncCommitMsg";
 		input.type = "text";
@@ -16521,10 +18137,10 @@ function renderSyncPopover() {
 	} else {
 		customEdited.delete(repoPath);
 		draftMessages.delete(repoPath);
-		body.appendChild(el("div", "sync-pop-clean", wt?.conflicted > 0 ? "Resolve merge conflicts before committing or pushing." : "Working tree clean — ready to sync."));
+		body.appendChild(el$1("div", "sync-pop-clean", wt?.conflicted > 0 ? "Resolve merge conflicts before committing or pushing." : "Working tree clean — ready to sync."));
 	}
 	const primary = primaryActionFor(sync);
-	const actions = el("div", "sync-pop-actions");
+	const actions = el$1("div", "sync-pop-actions");
 	const primaryBtn = document.createElement("button");
 	primaryBtn.type = "button";
 	primaryBtn.className = primary.tone === "primary" ? "sync-pop-btn is-primary" : "sync-pop-btn";
@@ -16535,7 +18151,7 @@ function renderSyncPopover() {
 		triggerSync(primary.mode, msg);
 	});
 	actions.appendChild(primaryBtn);
-	const subRow = el("div", "sync-pop-subactions");
+	const subRow = el$1("div", "sync-pop-subactions");
 	const fetchBtn = document.createElement("button");
 	fetchBtn.type = "button";
 	fetchBtn.className = "sync-pop-mini";
@@ -16566,17 +18182,17 @@ function renderSyncPopover() {
 	body.appendChild(actions);
 	if (ctx.syncPanel.lastMessage && ctx.syncPanel.lastRepoPath === repoPath) {
 		const fbClass = ctx.syncPanel.lastOk === true ? "sync-pop-feedback is-ok" : ctx.syncPanel.lastOk === false ? "sync-pop-feedback is-risk" : "sync-pop-feedback";
-		body.appendChild(el("div", fbClass, ctx.syncPanel.lastMessage));
+		body.appendChild(el$1("div", fbClass, ctx.syncPanel.lastMessage));
 	}
 	pop.appendChild(body);
 	const pages = ctx.livePages && ctx.livePages.repoPath === repoPath ? ctx.livePages : null;
 	const pInfo = pagesDisplay(pages);
-	const foot = el("div", "sync-pop-pages");
-	const pLeft = el("div", "sync-pop-pages-left");
-	pLeft.appendChild(el("span", "sync-pop-pages-label", "PAGES"));
-	pLeft.appendChild(el("span", `sync-pop-pill is-${pInfo.tone}`, pInfo.pill));
+	const foot = el$1("div", "sync-pop-pages");
+	const pLeft = el$1("div", "sync-pop-pages-left");
+	pLeft.appendChild(el$1("span", "sync-pop-pages-label", "PAGES"));
+	pLeft.appendChild(el$1("span", `sync-pop-pill is-${pInfo.tone}`, pInfo.pill));
 	foot.appendChild(pLeft);
-	const pRight = el("div", "sync-pop-pages-right");
+	const pRight = el$1("div", "sync-pop-pages-right");
 	if (pages?.enabled && pages?.htmlUrl) {
 		const openBtn = document.createElement("button");
 		openBtn.type = "button";
@@ -16604,7 +18220,7 @@ function renderSyncPopover() {
 	pRight.appendChild(refreshBtn);
 	foot.appendChild(pRight);
 	pop.appendChild(foot);
-	if (pInfo.hint && !pages?.enabled) pop.appendChild(el("div", "sync-pop-hint", pInfo.hint));
+	if (pInfo.hint && !pages?.enabled) pop.appendChild(el$1("div", "sync-pop-hint", pInfo.hint));
 	if (activeWasInput) {
 		const nextInput = document.getElementById("syncCommitMsg");
 		if (nextInput) nextInput.focus();
@@ -16778,24 +18394,24 @@ function renderServerPopover() {
 	const busy = ctx.serverPanel.busy;
 	const targets = Array.isArray(ctx.serverTargets) ? ctx.serverTargets : [];
 	const target = selectedTarget(targets, repoPath);
-	const head = el("div", "sync-pop-head");
-	const titleWrap = el("div", "sync-pop-title");
-	titleWrap.appendChild(el("span", "sync-pop-repo", repoName));
-	titleWrap.appendChild(el("span", "sync-pop-branch", "local server"));
+	const head = el$1("div", "sync-pop-head");
+	const titleWrap = el$1("div", "sync-pop-title");
+	titleWrap.appendChild(el$1("span", "sync-pop-repo", repoName));
+	titleWrap.appendChild(el$1("span", "sync-pop-branch", "local server"));
 	head.appendChild(titleWrap);
 	const pillClass = tone === "ok" ? "sync-pop-pill is-ok" : tone === "warn" ? "sync-pop-pill is-warn" : tone === "risk" ? "sync-pop-pill is-risk" : "sync-pop-pill";
-	head.appendChild(el("span", pillClass, statusPillText(status)));
+	head.appendChild(el$1("span", pillClass, statusPillText(status)));
 	pop.appendChild(head);
-	const body = el("div", "sync-pop-body");
-	if (ctx.serverPanel.loading && targets.length === 0) body.appendChild(el("div", "sync-pop-clean", "Scanning repository for server scripts…"));
-	else if (targets.length === 0) body.appendChild(el("div", "sync-pop-clean", "No Node server script or dev/serve/start npm script detected in this repo."));
+	const body = el$1("div", "sync-pop-body");
+	if (ctx.serverPanel.loading && targets.length === 0) body.appendChild(el$1("div", "sync-pop-clean", "Scanning repository for server scripts…"));
+	else if (targets.length === 0) body.appendChild(el$1("div", "sync-pop-clean", "No Node server script or dev/serve/start npm script detected in this repo."));
 	else {
 		const draftKey = argDraftKey(repoPath, target.id);
 		if (!draftArgs.has(draftKey)) draftArgs.set(draftKey, (target.defaultArgs ?? []).join(" "));
 		const currentArgs = draftArgs.get(draftKey) ?? "";
 		if (targets.length > 1) {
-			const selWrap = el("div", "srv-pop-field");
-			selWrap.appendChild(el("label", "srv-pop-label", "TARGET"));
+			const selWrap = el$1("div", "srv-pop-field");
+			selWrap.appendChild(el$1("label", "srv-pop-label", "TARGET"));
 			const select = document.createElement("select");
 			select.id = "srvTargetSelect";
 			select.className = "sync-pop-input srv-pop-select";
@@ -16816,8 +18432,8 @@ function renderServerPopover() {
 			selWrap.appendChild(select);
 			body.appendChild(selWrap);
 		}
-		const argsWrap = el("div", "srv-pop-field");
-		argsWrap.appendChild(el("label", "srv-pop-label", "ARGS"));
+		const argsWrap = el$1("div", "srv-pop-field");
+		argsWrap.appendChild(el$1("label", "srv-pop-label", "ARGS"));
 		const input = document.createElement("input");
 		input.id = "srvArgsInput";
 		input.type = "text";
@@ -16839,10 +18455,10 @@ function renderServerPopover() {
 		});
 		argsWrap.appendChild(input);
 		body.appendChild(argsWrap);
-		const cmdLine = el("div", "srv-pop-cmd", running && status?.command ? status.command : previewCommand(target, currentArgs));
+		const cmdLine = el$1("div", "srv-pop-cmd", running && status?.command ? status.command : previewCommand(target, currentArgs));
 		cmdLine.title = "Command executed directly without shell interpolation";
 		body.appendChild(cmdLine);
-		const actions = el("div", "sync-pop-actions");
+		const actions = el$1("div", "sync-pop-actions");
 		const primaryBtn = document.createElement("button");
 		primaryBtn.type = "button";
 		primaryBtn.className = running ? "sync-pop-btn is-stop" : "sync-pop-btn is-primary";
@@ -16853,7 +18469,7 @@ function renderServerPopover() {
 			else triggerStart(target.id, draftArgs.get(draftKey) ?? "");
 		});
 		actions.appendChild(primaryBtn);
-		const subRow = el("div", "sync-pop-subactions");
+		const subRow = el$1("div", "sync-pop-subactions");
 		if (running) {
 			const restartBtn = document.createElement("button");
 			restartBtn.type = "button";
@@ -16884,10 +18500,10 @@ function renderServerPopover() {
 		actions.appendChild(subRow);
 		body.appendChild(actions);
 	}
-	if (ctx.serverPanel.lastError) body.appendChild(el("div", "sync-pop-feedback is-risk", ctx.serverPanel.lastError));
+	if (ctx.serverPanel.lastError) body.appendChild(el$1("div", "sync-pop-feedback is-risk", ctx.serverPanel.lastError));
 	if (status?.logs && status.logs.length > 0) {
-		const logWrap = el("div", "srv-pop-logs");
-		for (const line of status.logs.slice(-60)) logWrap.appendChild(el("div", "srv-pop-log-line", line));
+		const logWrap = el$1("div", "srv-pop-logs");
+		for (const line of status.logs.slice(-60)) logWrap.appendChild(el$1("div", "srv-pop-log-line", line));
 		body.appendChild(logWrap);
 		if (stickBottom) queueMicrotask(() => {
 			logWrap.scrollTop = logWrap.scrollHeight;
@@ -16895,15 +18511,15 @@ function renderServerPopover() {
 	}
 	pop.appendChild(body);
 	const openUrl = status?.url || (running ? target?.defaultUrl : null);
-	const foot = el("div", "sync-pop-pages");
-	const fLeft = el("div", "sync-pop-pages-left");
-	fLeft.appendChild(el("span", "sync-pop-pages-label", "URL"));
+	const foot = el$1("div", "sync-pop-pages");
+	const fLeft = el$1("div", "sync-pop-pages-left");
+	fLeft.appendChild(el$1("span", "sync-pop-pages-label", "URL"));
 	const urlText = openUrl ? openUrl.replace(/^[a-z]+:\/\//i, "") : target?.defaultUrl ? `${target.defaultUrl.replace(/^[a-z]+:\/\//i, "")} (idle)` : "—";
-	const urlSpan = el("span", openUrl ? "srv-pop-url is-live" : "srv-pop-url", urlText);
+	const urlSpan = el$1("span", openUrl ? "srv-pop-url is-live" : "srv-pop-url", urlText);
 	if (openUrl) urlSpan.title = openUrl;
 	fLeft.appendChild(urlSpan);
 	foot.appendChild(fLeft);
-	const fRight = el("div", "sync-pop-pages-right");
+	const fRight = el$1("div", "sync-pop-pages-right");
 	if (openUrl) {
 		const openBtn = document.createElement("button");
 		openBtn.type = "button";
@@ -17759,10 +19375,10 @@ function renderCartridgeModal() {
 	host.hidden = !modalOpen;
 	if (!modalOpen) return;
 	clear(host);
-	const head = el("div", "wav-head");
-	const titleBox = el("div", "wav-title-box");
-	titleBox.appendChild(el("span", "wav-tag", "ALLWAVE CARTRIDGE"));
-	titleBox.appendChild(el("h2", "wav-title", "Spectral WAV & Cover Jacket"));
+	const head = el$1("div", "wav-head");
+	const titleBox = el$1("div", "wav-title-box");
+	titleBox.appendChild(el$1("span", "wav-tag", "ALLWAVE CARTRIDGE"));
+	titleBox.appendChild(el$1("h2", "wav-title", "Spectral WAV & Cover Jacket"));
 	head.appendChild(titleBox);
 	const closeBtn = document.createElement("button");
 	closeBtn.type = "button";
@@ -17772,17 +19388,17 @@ function renderCartridgeModal() {
 	closeBtn.addEventListener("click", closeCartridgeModal);
 	head.appendChild(closeBtn);
 	host.appendChild(head);
-	const presetRow = el("div", "wav-section");
-	presetRow.appendChild(el("div", "wav-label", "SPECTROGRAM FORMAT"));
-	const toggleGroup = el("div", "wav-toggle-group");
+	const presetRow = el$1("div", "wav-section");
+	presetRow.appendChild(el$1("div", "wav-label", "SPECTROGRAM FORMAT"));
+	const toggleGroup = el$1("div", "wav-toggle-group");
 	for (const id of ["archive", "harmor"]) {
 		const p = CARTRIDGE_PRESETS[id];
 		const b = document.createElement("button");
 		b.type = "button";
 		b.className = presetId === id ? "wav-choice is-active" : "wav-choice";
 		b.disabled = bouncing;
-		b.appendChild(el("span", "wav-choice-title", p.label));
-		b.appendChild(el("span", "wav-choice-sub", p.tagline));
+		b.appendChild(el$1("span", "wav-choice-title", p.label));
+		b.appendChild(el$1("span", "wav-choice-sub", p.tagline));
 		b.addEventListener("click", () => {
 			presetId = id;
 			syncCartridgeDeck();
@@ -17794,10 +19410,10 @@ function renderCartridgeModal() {
 	host.appendChild(presetRow);
 	const activeFile = activePreviewFile();
 	const desktop = isDesktopRuntime() && Boolean(ctx.liveSync?.repoPath);
-	const scopeRow = el("div", "wav-section");
-	const scopeHeader = el("div", "wav-scope-head");
-	scopeHeader.appendChild(el("div", "wav-label", "SOURCE PAYLOAD"));
-	const tabBar = el("div", "wav-tabs");
+	const scopeRow = el$1("div", "wav-section");
+	const scopeHeader = el$1("div", "wav-scope-head");
+	scopeHeader.appendChild(el$1("div", "wav-label", "SOURCE PAYLOAD"));
+	const tabBar = el$1("div", "wav-tabs");
 	for (const tb of [{
 		id: "frames",
 		label: "Frames"
@@ -17817,7 +19433,7 @@ function renderCartridgeModal() {
 	}
 	scopeHeader.appendChild(tabBar);
 	scopeRow.appendChild(scopeHeader);
-	const scopeBtns = el("div", "wav-scope-row");
+	const scopeBtns = el$1("div", "wav-scope-row");
 	const scopeChoices = [
 		...activeFile ? [{
 			id: "file",
@@ -17853,14 +19469,14 @@ function renderCartridgeModal() {
 	const pages = loadingFiles ? [] : buildActivePages();
 	const safeIdx = Math.max(0, Math.min(pages.length - 1, previewIndex));
 	previewIndex = safeIdx;
-	const previewSec = el("div", "wav-preview-wrap");
-	if (loadingFiles) previewSec.appendChild(el("div", "wav-loading", "Reading tracked source files…"));
+	const previewSec = el$1("div", "wav-preview-wrap");
+	if (loadingFiles) previewSec.appendChild(el$1("div", "wav-loading", "Reading tracked source files…"));
 	else if (pages.length && previewTab === "frames") {
 		const est = estimateCartridgeSize(pages, preset);
 		const tracks = buildCartridgeTracklist(pages, preset);
-		const metaBar = el("div", "wav-meta-bar");
-		metaBar.appendChild(el("span", "wav-meta-stat", `${cachedFiles.length} ${cachedFiles.length === 1 ? "file" : "files"} · ${pages.length} frames · ${formatTrackTime(est.durationSec)} · ~${est.mb} MB`));
-		const fileJumpRow = el("div", "wav-jump-row");
+		const metaBar = el$1("div", "wav-meta-bar");
+		metaBar.appendChild(el$1("span", "wav-meta-stat", `${cachedFiles.length} ${cachedFiles.length === 1 ? "file" : "files"} · ${pages.length} frames · ${formatTrackTime(est.durationSec)} · ~${est.mb} MB`));
+		const fileJumpRow = el$1("div", "wav-jump-row");
 		const fileSel = document.createElement("select");
 		fileSel.className = "wav-file-select";
 		fileSel.setAttribute("aria-label", "Jump to file");
@@ -17906,7 +19522,7 @@ function renderCartridgeModal() {
 		fileJumpRow.appendChild(zoomBtn);
 		metaBar.appendChild(fileJumpRow);
 		previewSec.appendChild(metaBar);
-		const viewport = el("div", previewZoom1to1 ? "wav-preview-viewport is-zoom" : "wav-preview-viewport");
+		const viewport = el$1("div", previewZoom1to1 ? "wav-preview-viewport is-zoom" : "wav-preview-viewport");
 		const canvas = document.createElement("canvas");
 		canvas.className = previewZoom1to1 ? "wav-preview-canvas is-zoom" : "wav-preview-canvas";
 		canvas.title = previewZoom1to1 ? "Click to fit frame to preview" : "Click to inspect 1:1 native partial pixels";
@@ -17917,7 +19533,7 @@ function renderCartridgeModal() {
 		drawPreviewCanvas(canvas, pages[safeIdx], preset, pages.length);
 		viewport.appendChild(canvas);
 		previewSec.appendChild(viewport);
-		const navBar = el("div", "wav-scrubber-bar");
+		const navBar = el$1("div", "wav-scrubber-bar");
 		const slider = document.createElement("input");
 		slider.type = "range";
 		slider.className = "wav-slider";
@@ -17926,7 +19542,7 @@ function renderCartridgeModal() {
 		slider.step = "1";
 		slider.value = String(safeIdx + 1);
 		slider.setAttribute("aria-label", "Scrub cartridge frames");
-		const pageBox = el("div", "wav-page-box");
+		const pageBox = el$1("div", "wav-page-box");
 		const pageInput = document.createElement("input");
 		pageInput.type = "number";
 		pageInput.className = "wav-page-input";
@@ -17934,10 +19550,10 @@ function renderCartridgeModal() {
 		pageInput.max = String(pages.length);
 		pageInput.value = String(safeIdx + 1);
 		pageInput.setAttribute("aria-label", "Frame number");
-		const pageTotal = el("span", "wav-page-total", `/ ${pages.length}`);
+		const pageTotal = el$1("span", "wav-page-total", `/ ${pages.length}`);
 		pageBox.appendChild(pageInput);
 		pageBox.appendChild(pageTotal);
-		const stepGroup = el("div", "wav-step-group");
+		const stepGroup = el$1("div", "wav-step-group");
 		const prevBtn = document.createElement("button");
 		prevBtn.type = "button";
 		prevBtn.className = "op op-xs";
@@ -17996,7 +19612,7 @@ function renderCartridgeModal() {
 			headSha: "",
 			snapshotAt: ctx.doc?.repo.snapshotAt ?? ""
 		};
-		const coverWrap = el("div", "wav-cover-stage");
+		const coverWrap = el$1("div", "wav-cover-stage");
 		const coverCanvas = document.createElement("canvas");
 		coverCanvas.className = "wav-cover-canvas";
 		coverCanvas.width = 512;
@@ -18013,7 +19629,7 @@ function renderCartridgeModal() {
 			embedFiles: embedRecall
 		});
 		coverWrap.appendChild(coverCanvas);
-		const artRow = el("div", "wav-cover-art-row");
+		const artRow = el$1("div", "wav-cover-art-row");
 		const artInput = document.createElement("input");
 		artInput.type = "file";
 		artInput.accept = "image/*";
@@ -18053,20 +19669,20 @@ function renderCartridgeModal() {
 			artRow.appendChild(clearArt);
 		}
 		coverWrap.appendChild(artRow);
-		const coverNote = el("div", "wav-cover-note", `1024×1024 lossless PNG · Embeds GWAV reboot + AQLX tracklist + GWFS (${cachedFiles.length} compressed source files) + AllWave L2 optical strip. Drag onto GitWave anytime to reboot & replicate offline.`);
+		const coverNote = el$1("div", "wav-cover-note", `1024×1024 lossless PNG · Embeds GWAV reboot + AQLX tracklist + GWFS (${cachedFiles.length} compressed source files) + AllWave L2 optical strip. Drag onto GitWave anytime to reboot & replicate offline.`);
 		coverWrap.appendChild(coverNote);
 		previewSec.appendChild(coverWrap);
 	}
 	host.appendChild(previewSec);
 	const expectedFile = `${slugName(scope === "file" && cachedFiles.length === 1 ? cachedFiles[0].path.split("/").pop() || cachedFiles[0].path : cachedMeta?.repoName ?? ctx.doc?.repo.name ?? "gitwave")}-${preset.id}.wav`;
-	const destSec = el("div", "wav-dest-box");
-	const destTop = el("div", "wav-dest-top");
-	destTop.appendChild(el("span", "wav-label", "OUTPUT FOLDER"));
-	destTop.appendChild(el("span", "wav-dest-file", `→ ${expectedFile}`));
+	const destSec = el$1("div", "wav-dest-box");
+	const destTop = el$1("div", "wav-dest-top");
+	destTop.appendChild(el$1("span", "wav-label", "OUTPUT FOLDER"));
+	destTop.appendChild(el$1("span", "wav-dest-file", `→ ${expectedFile}`));
 	destSec.appendChild(destTop);
-	const destRow = el("div", "wav-dest-row");
+	const destRow = el$1("div", "wav-dest-row");
 	if (isDesktopRuntime()) {
-		const dirLabel = el("div", "wav-dest-path", outputDir || "Resolving default export folder…");
+		const dirLabel = el$1("div", "wav-dest-path", outputDir || "Resolving default export folder…");
 		dirLabel.title = outputDir || "";
 		destRow.appendChild(dirLabel);
 		const chooseBtn = document.createElement("button");
@@ -18095,10 +19711,10 @@ function renderCartridgeModal() {
 			if (outputDir) openDesktopExportFolder(outputDir);
 		});
 		destRow.appendChild(openDirBtn);
-	} else destRow.appendChild(el("div", "wav-dest-path", "Browser Downloads folder"));
+	} else destRow.appendChild(el$1("div", "wav-dest-path", "Browser Downloads folder"));
 	destSec.appendChild(destRow);
 	host.appendChild(destSec);
-	const optsRow = el("div", "wav-opts");
+	const optsRow = el$1("div", "wav-opts");
 	const mkCheck = (checked, labelText, onChange) => {
 		const lbl = document.createElement("label");
 		lbl.className = "wav-check";
@@ -18108,7 +19724,7 @@ function renderCartridgeModal() {
 		cb.disabled = bouncing;
 		cb.addEventListener("change", () => onChange(cb.checked));
 		lbl.appendChild(cb);
-		lbl.appendChild(el("span", "", labelText));
+		lbl.appendChild(el$1("span", "", labelText));
 		return lbl;
 	};
 	optsRow.appendChild(mkCheck(includePreamble, "AllWave Slot-0 L2 preamble", (v) => {
@@ -18120,18 +19736,18 @@ function renderCartridgeModal() {
 	}));
 	host.appendChild(optsRow);
 	if (bouncing || bounceStatus) {
-		const progWrap = el("div", "wav-progress");
+		const progWrap = el$1("div", "wav-progress");
 		if (bouncing) {
-			const track = el("div", "wav-prog-track");
-			const fill = el("div", "wav-prog-fill");
+			const track = el$1("div", "wav-prog-track");
+			const fill = el$1("div", "wav-prog-fill");
 			fill.style.width = `${Math.round(bounceProgress * 100)}%`;
 			track.appendChild(fill);
 			progWrap.appendChild(track);
 		}
-		progWrap.appendChild(el("div", "wav-prog-text", bounceStatus));
+		progWrap.appendChild(el$1("div", "wav-prog-text", bounceStatus));
 		host.appendChild(progWrap);
 	}
-	const foot = el("div", "wav-foot");
+	const foot = el$1("div", "wav-foot");
 	if (bouncing) {
 		const cancelBtn = document.createElement("button");
 		cancelBtn.type = "button";
@@ -18175,6 +19791,18 @@ function oldestEnd() {
 	const spanMs = ctx.window.endMs - ctx.window.startMs;
 	return Math.min(ctx.model.snapshotMs, ctx.model.startMs + spanMs);
 }
+function announceAndSoundFocusedSlot() {
+	if (!ctx.slots?.length || !ctx.window) return;
+	let k = ctx.slots.length - 1;
+	if (ctx.focusCommit && ctx.model) {
+		const t = ctx.model.commitTimeBySha.get(ctx.focusCommit.sha) ?? Date.parse(ctx.focusCommit.time);
+		if (Number.isFinite(t)) k = Math.max(0, Math.min(ctx.slots.length - 1, slotIndexForTime(t, ctx.window)));
+	}
+	const slot = ctx.slots[k];
+	if (!slot) return;
+	playSlotGrain(slot, k, 32);
+	announce(describeSlotPlain(slot, k, 32));
+}
 function initKeyboard() {
 	window.addEventListener("keydown", (event) => {
 		if (!ctx.model || !ctx.view) return;
@@ -18186,7 +19814,9 @@ function initKeyboard() {
 			closeHelp();
 			closeTray();
 			closeThemeMenu();
+			closeAudioMenu();
 			closeDiffView();
+			cancelSpeech();
 			return;
 		}
 		if (event.ctrlKey || event.metaKey) return;
@@ -18222,11 +19852,46 @@ function initKeyboard() {
 			return;
 		}
 		if (event.key === "t" || event.key === "T") {
+			if (event.shiftKey) {
+				event.preventDefault();
+				const msg = describeAttentionPlain(ctx.prs);
+				announce(msg);
+				if (getAudioSettings().speech) speakPlain(msg);
+				return;
+			}
 			setView(cycleTheme(ctx.view));
 			return;
 		}
 		if (event.key === "a" || event.key === "A") {
+			if (event.shiftKey) {
+				event.preventDefault();
+				auditionAgent(ctx.agent, {
+					autoEnable: true,
+					announce: true
+				});
+				return;
+			}
 			toggleAgentPod();
+			return;
+		}
+		if (event.key === "m" || event.key === "M") {
+			event.preventDefault();
+			toggleAudio();
+			return;
+		}
+		if (event.key === "g" || event.key === "G") {
+			event.preventDefault();
+			playAudioGlance({ autoEnable: true });
+			return;
+		}
+		if (event.key === "[" && ctx.diffOpen) {
+			event.preventDefault();
+			stepDiffFile(-1);
+			return;
+		}
+		if (event.key === "]" && ctx.diffOpen) {
+			event.preventDefault();
+			stepDiffFile(1);
 			return;
 		}
 		if (event.key === "p" || event.key === "P") {
@@ -18250,6 +19915,7 @@ function initKeyboard() {
 				return;
 			}
 			setView(nudgeEnd(ctx.model, ctx.view, -1));
+			announceAndSoundFocusedSlot();
 			return;
 		}
 		if (event.key === "ArrowRight") {
@@ -18259,6 +19925,7 @@ function initKeyboard() {
 				return;
 			}
 			setView(nudgeEnd(ctx.model, ctx.view, 1));
+			announceAndSoundFocusedSlot();
 			return;
 		}
 		if (event.key === "Home") {
@@ -18267,11 +19934,13 @@ function initKeyboard() {
 				...ctx.view,
 				end: isoOf(oldestEnd())
 			});
+			announceAndSoundFocusedSlot();
 			return;
 		}
 		if (event.key === "End") {
 			event.preventDefault();
 			setView(nowView(ctx.model, ctx.view));
+			announceAndSoundFocusedSlot();
 		}
 	});
 }
@@ -18483,6 +20152,10 @@ function advanceTransport() {
 	ctx.isTransportTick = true;
 	try {
 		setView(step.view);
+		if (getAudioSettings().mode !== "off" && ctx.slots.length) {
+			const lastSlot = ctx.slots[ctx.slots.length - 1];
+			if (lastSlot) playSlotGrain(lastSlot, ctx.slots.length - 1, ctx.slots.length);
+		}
 	} finally {
 		ctx.isTransportTick = false;
 	}
@@ -18734,6 +20407,12 @@ try {
 	initServerPopover();
 	initCartridgeModal();
 	initAgentPod();
+	initAudioUi();
+	registerAudioHooks({
+		onAgentChange: notifyAgentChange,
+		onGestureStart: playGestureCue,
+		getAudio: getAudioSettings
+	});
 	initKeyboard();
 	installBridge();
 	registerRender(renderAll);
@@ -24029,6 +25708,211 @@ select:focus {
   border: 2px dashed color-mix(in srgb, var(--ok) 75%, var(--line));
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.7);
 }
+
+/* ---- Audio & Eyes-Free Controls ------------------------------------------ */
+
+.audio-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.audio-trigger.is-on {
+  border-color: color-mix(in srgb, var(--ok) 60%, var(--line-hi));
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel-hi));
+  color: var(--text);
+}
+
+.audio-trigger.is-ambient {
+  border-color: color-mix(in srgb, var(--agent) 62%, var(--line-hi));
+  background: color-mix(in srgb, var(--agent) 13%, var(--panel-hi));
+}
+
+.audio-btn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dimmer);
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+
+.audio-trigger.is-on .audio-btn-dot {
+  background: var(--ok);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ok) 75%, transparent);
+}
+
+.audio-trigger.is-ambient .audio-btn-dot {
+  background: var(--agent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--agent) 75%, transparent);
+}
+
+.audio-menu {
+  position: absolute;
+  top: 44px;
+  right: 14px;
+  width: 278px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  z-index: 65;
+}
+
+.am-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.am-title {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+}
+
+.am-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.am-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--dimmer);
+}
+
+.am-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.am-seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.am-seg-btn:hover {
+  color: var(--text);
+  background: var(--panel-hi);
+}
+
+.am-seg-btn.is-active {
+  color: var(--handle-hi);
+  background: color-mix(in srgb, var(--ok) 18%, var(--panel-hi));
+  border-color: color-mix(in srgb, var(--ok) 58%, var(--line-hi));
+}
+
+.am-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.am-primary-btn {
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--line-hi));
+  background: color-mix(in srgb, var(--ok) 14%, var(--panel-hi));
+  color: var(--text);
+}
+
+.am-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.am-slider-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.am-val {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text);
+}
+
+.am-slider-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--ok);
+  cursor: pointer;
+}
+
+.am-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.am-toggle {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.am-toggle:hover {
+  color: var(--text);
+  border-color: var(--line-hi);
+}
+
+.am-toggle.is-active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--line-hi));
+  background: color-mix(in srgb, var(--ok) 11%, var(--panel-hi));
+}
+
+.am-toggle-sub {
+  text-transform: uppercase;
+  font-size: 9.5px;
+  color: var(--dimmer);
+}
+
+.am-toggle.is-active .am-toggle-sub {
+  color: var(--ok);
+}
+
+.am-legend {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dim);
+  padding-top: 2px;
+  border-top: 1px solid var(--line-soft);
+}
 /*$vite$:1*/</style>
 </head>
 <body>
@@ -24084,6 +25968,14 @@ select:focus {
   <div class="repo-readout" id="repoOut">loading…</div>
 
   <div class="header-actions">
+    <button class="op audio-trigger" id="audioBtn" type="button" aria-pressed="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="audioMenu"
+            aria-keyshortcuts="m"
+            aria-label="Sound and eyes-free audio settings; press M to toggle sound, G to hear the repository"
+            title="Sound &amp; eyes-free audio — M toggles · G hears repo">
+      <span class="audio-btn-dot" aria-hidden="true"></span>
+      <span id="audioBtnLabel">sound</span>
+    </button>
     <button class="op agent-trigger" id="agentBtn" type="button" aria-pressed="false"
             aria-label="Toggle the agent oscillator; the welcome tour is inside"
             title="Agent oscillator — open the pod; welcome tour inside (A)">
@@ -24101,6 +25993,7 @@ select:focus {
   </div>
 
   <div class="theme-menu" id="themeMenu" role="menu" aria-label="Colour theme" hidden></div>
+  <div class="audio-menu" id="audioMenu" role="dialog" aria-label="Sound and eyes-free audio" hidden></div>
 </header>
 
 <div class="workspace" id="workspace">
@@ -24334,6 +26227,10 @@ select:focus {
       <dt>Alt+1…8</dt><dd>focus a visible ref by slot</dd>
       <dt>T</dt><dd>cycle the colour theme</dd>
       <dt>A</dt><dd>toggle the floating Agent Oscillator avatar</dd>
+      <dt>M</dt><dd>toggle Earcon-First sound on/off (instant mute)</dd>
+      <dt>G</dt><dd>Audio Glance — 1.6s stereo sweep of the active timeline (Left = past, Right = now)</dd>
+      <dt>Shift+A / Shift+T</dt><dd>hear Agent Oscillator status / review attention summary</dd>
+      <dt>[ / ]</dt><dd>step previous or next changed file in the Diff Inspector with stereo cues</dd>
       <dt>P</dt><dd>open or close the pull-request tray</dd>
       <dt>Esc</dt><dd>close a menu, the tray or help</dd>
       <dt>?</dt><dd>this panel</dd>

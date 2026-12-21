@@ -18,7 +18,10 @@ import {
   sampleAgentSlice,
 } from "../core/agent.ts";
 import { hexToRgbFast, mixHex, rgba, rgbaMixRgb } from "../core/theme.ts";
+import { auditionAgent, getAudioSettings } from "../audio/engine.js";
+import { describeAgentPlain } from "../core/sonify.ts";
 import { clear, el } from "./dom.js";
+import { announce } from "./status.ts";
 import { startTour, stopTour } from "./tour.js";
 
 const SWATCH_TOKENS = ["agent", "ok", "id1", "id2", "id3", "id4", "open", "risk"];
@@ -40,6 +43,7 @@ let podClock = 0;
 let dragOffset = null;
 let customPos = null;
 let lastSig = "";
+let lastAnnouncedAgentKey = "";
 
 /** Resolve the current agent signature colour to a concrete theme hex. */
 export function resolveAgentColor() {
@@ -405,6 +409,9 @@ function renderTuner(container) {
       const nextVal = Number(range.value);
       valEl.textContent = nextVal.toFixed(2);
       setAgent({ params: { [s.key]: nextVal } });
+      if (getAudioSettings().mode !== "off") {
+        auditionAgent(ctx.agent, { short: true, throttleMs: 140 });
+      }
     });
     cell.appendChild(range);
     sliderGrid.appendChild(cell);
@@ -488,6 +495,13 @@ export function renderAgentPod() {
     drawAgentPodFrame();
     return;
   }
+  const announceKey = `${cfg.activity}|${cfg.task}`;
+  if (podBuilt && announceKey !== lastAnnouncedAgentKey) {
+    lastAnnouncedAgentKey = announceKey;
+    announce(describeAgentPlain(cfg));
+  } else if (!podBuilt) {
+    lastAnnouncedAgentKey = announceKey;
+  }
   lastSig = sig;
   podBuilt = true;
   clear(pod);
@@ -505,6 +519,16 @@ export function renderAgentPod() {
   head.appendChild(idGroup);
 
   const actions = el("div", "ap-actions");
+  const hearBtn = document.createElement("button");
+  hearBtn.type = "button";
+  hearBtn.className = "ap-ico-btn";
+  hearBtn.textContent = "♪";
+  hearBtn.title = "Hear this Agent Oscillator's waveform & activity (Shift+A)";
+  hearBtn.setAttribute("aria-label", `Hear ${cfg.name} oscillator voice`);
+  hearBtn.addEventListener("click", () => {
+    auditionAgent(ctx.agent, { autoEnable: true, announce: true });
+  });
+
   const tuneBtn = document.createElement("button");
   tuneBtn.type = "button";
   tuneBtn.className = configOpen ? "ap-ico-btn is-active" : "ap-ico-btn";
@@ -535,6 +559,7 @@ export function renderAgentPod() {
   closeBtn.title = "Hide floating agent oscillator (A)";
   closeBtn.addEventListener("click", () => setAgent({ visible: false }));
 
+  actions.appendChild(hearBtn);
   actions.appendChild(tuneBtn);
   actions.appendChild(minBtn);
   actions.appendChild(closeBtn);

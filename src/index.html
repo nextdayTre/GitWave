@@ -69,6 +69,14 @@
   <div class="repo-readout" id="repoOut">loading…</div>
 
   <div class="header-actions">
+    <button class="op audio-trigger" id="audioBtn" type="button" aria-pressed="false"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="audioMenu"
+            aria-keyshortcuts="m"
+            aria-label="Sound and eyes-free audio settings; press M to toggle sound, G to hear the repository"
+            title="Sound &amp; eyes-free audio — M toggles · G hears repo">
+      <span class="audio-btn-dot" aria-hidden="true"></span>
+      <span id="audioBtnLabel">sound</span>
+    </button>
     <button class="op agent-trigger" id="agentBtn" type="button" aria-pressed="false"
             aria-label="Toggle the agent oscillator; the welcome tour is inside"
             title="Agent oscillator — open the pod; welcome tour inside (A)">
@@ -86,6 +94,7 @@
   </div>
 
   <div class="theme-menu" id="themeMenu" role="menu" aria-label="Colour theme" hidden></div>
+  <div class="audio-menu" id="audioMenu" role="dialog" aria-label="Sound and eyes-free audio" hidden></div>
 </header>
 
 <div class="workspace" id="workspace">
@@ -319,6 +328,10 @@
       <dt>Alt+1…8</dt><dd>focus a visible ref by slot</dd>
       <dt>T</dt><dd>cycle the colour theme</dd>
       <dt>A</dt><dd>toggle the floating Agent Oscillator avatar</dd>
+      <dt>M</dt><dd>toggle Earcon-First sound on/off (instant mute)</dd>
+      <dt>G</dt><dd>Audio Glance — 1.6s stereo sweep of the active timeline (Left = past, Right = now)</dd>
+      <dt>Shift+A / Shift+T</dt><dd>hear Agent Oscillator status / review attention summary</dd>
+      <dt>[ / ]</dt><dd>step previous or next changed file in the Diff Inspector with stereo cues</dd>
       <dt>P</dt><dd>open or close the pull-request tray</dd>
       <dt>Esc</dt><dd>close a menu, the tray or help</dd>
       <dt>?</dt><dd>this panel</dd>

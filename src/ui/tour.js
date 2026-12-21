@@ -13,6 +13,13 @@ import { focusFirstMatch } from "../core/view.ts";
 import { setUiMode } from "./controls.js";
 import { closeDiffView, openDiffView } from "./diff.js";
 import { clear, el } from "./dom.js";
+import {
+  cancelSpeech,
+  getAudioSettings,
+  setAudioSettings,
+  speakPlain,
+  speechAvailable,
+} from "../audio/engine.js";
 import { announce } from "./status.ts";
 
 let timerId = 0;
@@ -73,6 +80,12 @@ function applyChapter(ch) {
     task: ch.agent.task,
     ...(ch.agent.params ? { params: ch.agent.params } : {}),
   });
+
+  /* 3. Accessible live-region & optional offline voice narration */
+  announce(`Chapter ${ctx.tour.index + 1} of ${TOUR_CHAPTERS.length}: ${ch.title}`);
+  if (getAudioSettings().speech) {
+    speakPlain(`${ch.title}. ${ch.body}`);
+  }
 }
 
 export function startTour(opts = {}) {
@@ -105,6 +118,7 @@ export function startTour(opts = {}) {
 export function stopTour(opts = {}) {
   if (!ctx.tour.active) return;
   clearTimer();
+  cancelSpeech();
   ctx.tour = {
     active: false,
     playing: false,
@@ -245,6 +259,27 @@ export function renderTourCard() {
 
   nav.appendChild(prevBtn);
   nav.appendChild(playBtn);
+  if (speechAvailable()) {
+    const readOn = getAudioSettings().speech;
+    const readBtn = document.createElement("button");
+    readBtn.type = "button";
+    readBtn.className = readOn ? "op op-xs is-active" : "op op-xs";
+    readBtn.textContent = readOn ? "🔊 reading" : "🔊 read";
+    readBtn.setAttribute("aria-pressed", readOn ? "true" : "false");
+    readBtn.title = "Read Welcome Tour chapters aloud using offline browser speech";
+    readBtn.addEventListener("click", () => {
+      const nextSpeech = !getAudioSettings().speech;
+      setAudioSettings({ speech: nextSpeech }, { silent: true });
+      if (nextSpeech) {
+        const cur = chapterAt(ctx.tour.index);
+        speakPlain(`${cur.title}. ${cur.body}`);
+      } else {
+        cancelSpeech();
+      }
+      renderTourCard();
+    });
+    nav.appendChild(readBtn);
+  }
   nav.appendChild(nextBtn);
   host.appendChild(nav);
 }

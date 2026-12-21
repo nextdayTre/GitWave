@@ -19,8 +19,16 @@ import {
   stopGesture as haltGesture,
 } from "./app.ts";
 import type { LiveRepoSummary, LiveSyncState } from "./app.ts";
-import { AGENT_ACTIVITIES, AGENT_FORMULAS, normalizeAgentPatch } from "./core/agent.ts";
+import { AGENT_ACTIVITIES, AGENT_FORMULAS, evaluateAgentSlice, normalizeAgentPatch } from "./core/agent.ts";
 import type { AgentOscPatch } from "./core/agent.ts";
+import { stimulusFieldFromSlice, stimulusFieldFromSlots } from "./core/sonify.ts";
+import type { AudioSettingsPatch } from "./core/sonify.ts";
+import {
+  auditionAgent,
+  getAudioSettings,
+  playAudioGlance,
+  setAudioSettings,
+} from "./audio/engine.js";
 import {
   GESTURES,
   GESTURE_IDS,
@@ -148,6 +156,8 @@ export function createBridge() {
       "loadDocument",
       "agentOscillator",
       "gesture",
+      "audio",
+      "stimulusField",
     ] as const,
 
     getState(): BridgeEnvelope {
@@ -419,6 +429,50 @@ export function createBridge() {
       return ok({ gesture: null });
     },
 
+    /* ---- Live Acoustic & Sparse Tactile Stimulus API ---------------------- */
+
+    getAudio(): BridgeEnvelope {
+      return ok(getAudioSettings());
+    },
+
+    setAudio(patch: AudioSettingsPatch): BridgeEnvelope {
+      return ok(setAudioSettings(patch ?? {}));
+    },
+
+    playAudioGlance(opts?: { durationSec?: number; speak?: boolean }): BridgeEnvelope {
+      if (!ctx.doc || !ctx.window) return fail("NOT_READY", "no repository loaded");
+      const res = playAudioGlance({
+        autoEnable: true,
+        durationSec: opts?.durationSec,
+        speak: opts?.speak,
+      });
+      return ok(res ?? { events: 0 });
+    },
+
+    auditionAgent(): BridgeEnvelope {
+      auditionAgent(ctx.agent, { autoEnable: true, announce: true });
+      return ok({ agent: ctx.agent.name, formula: ctx.agent.formula, activity: ctx.agent.activity });
+    },
+
+    /**
+     * Sparse `[0..1]` tactile stimulus projection: `0` = flat resting surface,
+     * `> 0` = active green information emerging into 3D.
+     */
+    getStimulusField(opts?: { cols?: number }): BridgeEnvelope {
+      if (!ctx.slots?.length) return fail("NOT_READY", "no repository loaded");
+      const cols = typeof opts?.cols === "number" ? opts.cols : 32;
+      const repoField = Array.from(stimulusFieldFromSlots(ctx.slots), (v) => Number(v.toFixed(4)));
+      const agentSlice = evaluateAgentSlice(ctx.agent, 0.25, ctx.morph || 0, 64);
+      const agentField = Array.from(stimulusFieldFromSlice(agentSlice, cols), (v) => Number(v.toFixed(4)));
+      return ok({
+        cols: repoField.length,
+        repo: repoField,
+        agent: agentField,
+        agentActivity: ctx.agent.activity,
+        openPrs: ctx.prs.length,
+      });
+    },
+
     /* ---- Live Workspace (Burn Tray + Cartridge Shelf) & Welcome Tour ----- */
 
     /**
@@ -614,6 +668,21 @@ export function createBridge() {
           return api.getGesture();
         case "stopGesture":
           return api.stopGesture();
+        case "getAudio":
+          return api.getAudio();
+        case "setAudio":
+          return api.setAudio(p as AudioSettingsPatch);
+        case "playAudioGlance":
+          return api.playAudioGlance({
+            durationSec: typeof p.durationSec === "number" ? p.durationSec : undefined,
+            speak: typeof p.speak === "boolean" ? p.speak : undefined,
+          });
+        case "auditionAgent":
+          return api.auditionAgent();
+        case "getStimulusField":
+          return api.getStimulusField({
+            cols: typeof p.cols === "number" ? p.cols : undefined,
+          });
         case "openWorkingTreeDiff":
           return api.openWorkingTreeDiff(typeof p.file === "string" ? p.file : undefined);
         case "openFilePreview":

@@ -10,6 +10,7 @@ import { ctx, setView } from "../app.ts";
 import { SLOT_COUNT, dateMedium, dateShort } from "../core/samples.ts";
 import { slotAtX, slotGeometry, slotX } from "../core/geometry.ts";
 import { focusSlot } from "../core/view.ts";
+import { playSlotGrain } from "../audio/engine.js";
 import { drawWave } from "./canvas.js";
 import { drawDepth } from "./depth.js";
 import { drawRackFrames } from "./rack.js";
@@ -173,6 +174,7 @@ export function initStrip() {
     if (!slot || !slot.newest) return;
     if (ctx.view.focusSha !== slot.newest.sha) {
       setView(focusSlot(ctx.view, slot));
+      playSlotGrain(slot, Number(cell.dataset.k), SLOT_COUNT);
     }
   };
 
@@ -193,6 +195,7 @@ export function initStrip() {
     const slot = ctx.slots[Number(cell.dataset.k)];
     if (!slot) return;
     setView(focusSlot(ctx.view, slot));
+    playSlotGrain(slot, Number(cell.dataset.k), SLOT_COUNT);
   });
 
   host.addEventListener("dblclick", (event) => {
@@ -253,5 +256,6 @@ export function initCanvasPointer() {
     const slot = ctx.slots[k];
     if (!slot) return;
     setView(focusSlot(ctx.view, slot));
+    playSlotGrain(slot, k, SLOT_COUNT);
   });
 }

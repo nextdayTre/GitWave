@@ -11,11 +11,19 @@ import {
   installDocument,
   loadDemoDocument,
   recompute,
+  registerAudioHooks,
   registerRender,
   setAgent,
   setView,
   startGesture,
 } from "./app.ts";
+import {
+  getAudioSettings,
+  notifyAgentChange,
+  playGestureCue,
+  playSlotGrain,
+} from "./audio/engine.js";
+import { initAudioUi } from "./ui/audio-ui.js";
 import { installBridge } from "./bridge.ts";
 import { initDesktopBridge, isDesktopRuntime } from "./desktop.ts";
 import { normalizeGestureId } from "./core/gesture.ts";
@@ -289,6 +297,10 @@ function advanceTransport() {
   ctx.isTransportTick = true;
   try {
     setView(step.view);
+    if (getAudioSettings().mode !== "off" && ctx.slots.length) {
+      const lastSlot = ctx.slots[ctx.slots.length - 1];
+      if (lastSlot) playSlotGrain(lastSlot, ctx.slots.length - 1, ctx.slots.length);
+    }
   } finally {
     ctx.isTransportTick = false;
   }
@@ -589,6 +601,12 @@ try {
   initServerPopover();
   initCartridgeModal();
   initAgentPod();
+  initAudioUi();
+  registerAudioHooks({
+    onAgentChange: notifyAgentChange,
+    onGestureStart: playGestureCue,
+    getAudio: getAudioSettings,
+  });
   initKeyboard();
   installBridge();
   registerRender(renderAll);

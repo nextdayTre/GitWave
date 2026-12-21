@@ -3,12 +3,24 @@
  */
 
 import { ctx, setView } from "../app.ts";
-import { isoOf, windowFor } from "../core/samples.ts";
+import { SLOT_COUNT, isoOf, slotIndexForTime } from "../core/samples.ts";
+import { describeAttentionPlain, describeSlotPlain } from "../core/sonify.ts";
 import { cycleTheme, nudgeEnd, nowView, showRef } from "../core/view.ts";
+import {
+  auditionAgent,
+  cancelSpeech,
+  getAudioSettings,
+  playAudioGlance,
+  playSlotGrain,
+  speakPlain,
+  toggleAudio,
+} from "../audio/engine.js";
+import { closeAudioMenu } from "./audio-ui.js";
 import { closeHelp, toggleHelp } from "./help.js";
 import { closeTray, toggleTray } from "./tray.js";
-import { closeDiffView } from "./diff.js";
+import { closeDiffView, stepDiffFile } from "./diff.js";
 import { toggleAgentPod } from "./agent-pod.js";
+import { announce } from "./status.ts";
 import { nextTourStep, prevTourStep, stopTour, toggleTourPlay } from "./tour.js";
 import { closeThemeMenu, toggleDepth, togglePlay, toggleTree } from "./controls.js";
 
@@ -32,6 +44,21 @@ function oldestEnd() {
   return Math.min(ctx.model.snapshotMs, ctx.model.startMs + spanMs);
 }
 
+function announceAndSoundFocusedSlot() {
+  if (!ctx.slots?.length || !ctx.window) return;
+  let k = ctx.slots.length - 1;
+  if (ctx.focusCommit && ctx.model) {
+    const t = ctx.model.commitTimeBySha.get(ctx.focusCommit.sha) ?? Date.parse(ctx.focusCommit.time);
+    if (Number.isFinite(t)) {
+      k = Math.max(0, Math.min(ctx.slots.length - 1, slotIndexForTime(t, ctx.window)));
+    }
+  }
+  const slot = ctx.slots[k];
+  if (!slot) return;
+  playSlotGrain(slot, k, SLOT_COUNT);
+  announce(describeSlotPlain(slot, k, SLOT_COUNT));
+}
+
 export function initKeyboard() {
   window.addEventListener("keydown", (event) => {
     if (!ctx.model || !ctx.view) return;
@@ -43,7 +70,9 @@ export function initKeyboard() {
       closeHelp();
       closeTray();
       closeThemeMenu();
+      closeAudioMenu();
       closeDiffView();
+      cancelSpeech();
       return;
     }
     if (event.ctrlKey || event.metaKey) return;
@@ -79,11 +108,43 @@ export function initKeyboard() {
       return;
     }
     if (event.key === "t" || event.key === "T") {
+      if (event.shiftKey) {
+        event.preventDefault();
+        const msg = describeAttentionPlain(ctx.prs);
+        announce(msg);
+        if (getAudioSettings().speech) speakPlain(msg);
+        return;
+      }
       setView(cycleTheme(ctx.view));
       return;
     }
     if (event.key === "a" || event.key === "A") {
+      if (event.shiftKey) {
+        event.preventDefault();
+        auditionAgent(ctx.agent, { autoEnable: true, announce: true });
+        return;
+      }
       toggleAgentPod();
+      return;
+    }
+    if (event.key === "m" || event.key === "M") {
+      event.preventDefault();
+      toggleAudio();
+      return;
+    }
+    if (event.key === "g" || event.key === "G") {
+      event.preventDefault();
+      playAudioGlance({ autoEnable: true });
+      return;
+    }
+    if (event.key === "[" && ctx.diffOpen) {
+      event.preventDefault();
+      stepDiffFile(-1);
+      return;
+    }
+    if (event.key === "]" && ctx.diffOpen) {
+      event.preventDefault();
+      stepDiffFile(1);
       return;
     }
     if (event.key === "p" || event.key === "P") {
@@ -107,6 +168,7 @@ export function initKeyboard() {
         return;
       }
       setView(nudgeEnd(ctx.model, ctx.view, -1));
+      announceAndSoundFocusedSlot();
       return;
     }
     if (event.key === "ArrowRight") {
@@ -116,16 +178,19 @@ export function initKeyboard() {
         return;
       }
       setView(nudgeEnd(ctx.model, ctx.view, 1));
+      announceAndSoundFocusedSlot();
       return;
     }
     if (event.key === "Home") {
       event.preventDefault();
       setView({ ...ctx.view, end: isoOf(oldestEnd()) });
+      announceAndSoundFocusedSlot();
       return;
     }
     if (event.key === "End") {
       event.preventDefault();
       setView(nowView(ctx.model, ctx.view));
+      announceAndSoundFocusedSlot();
     }
   });
 }

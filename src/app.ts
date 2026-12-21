@@ -408,9 +408,23 @@ export const ctx: AppContext = {
 };
 
 export function setAgent(patch: AgentOscPatch): AgentOscConfig {
+  const prev = ctx.agent;
   ctx.agent = normalizeAgentPatch(ctx.agent, patch);
+  audioHooks.onAgentChange?.(prev, ctx.agent);
   requestRender();
   return ctx.agent;
+}
+
+interface AudioHooks {
+  onAgentChange?: (prev: AgentOscConfig, next: AgentOscConfig) => void;
+  onGestureStart?: (id: GestureId, detail: string) => void;
+  getAudio?: () => { mode: string; gain: number; subFeel: boolean; speech: boolean; active: boolean };
+}
+
+let audioHooks: AudioHooks = {};
+
+export function registerAudioHooks(hooks: AudioHooks): void {
+  audioHooks = hooks;
 }
 
 let gestureTimer: ReturnType<typeof setTimeout> | 0 = 0;
@@ -437,6 +451,9 @@ export function startGesture(
     frozenT: at ?? (opts.frozen || ctx.reducedMotion ? 0.55 : null),
   };
   ctx.gesture = run;
+  if (at === null) {
+    audioHooks.onGestureStart?.(id, run.detail);
+  }
   /* A capture pinned with `at` stays until stopped; every timed gesture clears. */
   if (at === null) {
     gestureTimer = setTimeout(() => {
@@ -717,6 +734,9 @@ export function getState() {
           done: pose.done,
         }
       : null,
+    audio: audioHooks.getAudio
+      ? audioHooks.getAudio()
+      : { mode: "off", gain: 0.55, subFeel: false, speech: false, active: false },
     hash: typeof location !== "undefined" ? location.hash : "",
   };
 }

@@ -18,6 +18,7 @@ import {
 import { searchCommits } from "../core/search.ts";
 import { focusCommitView, focusSlot, pinModule } from "../core/view.ts";
 import { clear, el, shortSha } from "./dom.js";
+import { playDiffStepCue } from "../audio/engine.js";
 import { renderMarkdownDom } from "./markdown.js";
 import { announce, copyText } from "./status.ts";
 
@@ -76,6 +77,44 @@ export function closeDiffView() {
   ctx.diffFile = null;
   ctx.filePreview = null;
   requestRender();
+}
+
+/** Step cleanly across changed files in the open Diff Inspector (`[` / `]`) with stereo cues. */
+export function stepDiffFile(direction = 1) {
+  if (!ctx.diffOpen) return;
+  let items = [];
+  if (ctx.diffTarget === "working-tree") {
+    const wt = ctx.liveSync?.workingTree;
+    if (wt?.changes?.length) items = wt.changes;
+    else if (wt?.files?.length) {
+      items = wt.files.map((f) => ({ path: f.path, insertions: 0, deletions: 0, status: f.state }));
+    }
+  } else if (ctx.diffTarget === "commit" && ctx.focusCommit?.changes?.length) {
+    items = ctx.focusCommit.changes;
+  }
+
+  if (!items.length) {
+    announce("no individual file diffs to step through");
+    return;
+  }
+
+  const curIdx = ctx.diffFile ? items.findIndex((it) => it.path === ctx.diffFile) : -1;
+  const nextIdx =
+    curIdx < 0
+      ? direction > 0
+        ? 0
+        : items.length - 1
+      : ((curIdx + direction) % items.length + items.length) % items.length;
+  const chosen = items[nextIdx];
+  ctx.diffFile = chosen.path;
+  renderDiffView();
+  const adds = Number(chosen.insertions) || 0;
+  const dels = Number(chosen.deletions) || 0;
+  playDiffStepCue(adds, dels);
+  announce(
+    `File ${nextIdx + 1} of ${items.length}: ${chosen.path}` +
+      (adds || dels ? `, +${adds} added, ${dels} removed` : "")
+  );
 }
 
 function statusBadgeMeta(status) {
