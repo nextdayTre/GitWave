@@ -5429,6 +5429,13 @@ select:focus {
   color: var(--ok);
 }
 
+.am-diag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dimmer);
+  letter-spacing: 0.03em;
+}
+
 .am-legend {
   font-size: 11px;
   line-height: 1.45;

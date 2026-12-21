@@ -203,6 +203,14 @@ export function renderAudioMenu() {
   }
   host.appendChild(toggleRow);
 
+  /* Live audio engine telemetry (helps verify WebView2 / audio interface state) */
+  const diagText = st.error
+    ? `Audio error: ${st.error}`
+    : st.mode === "off"
+      ? "Audio engine muted — choose Earcons or press G"
+      : `Audio engine: ${st.contextState}${st.sampleRate ? ` · ${st.sampleRate} Hz` : ""}`;
+  host.appendChild(el("div", "am-diag", diagText));
+
   /* Plain-language acoustic legend */
   const legend = el(
     "p",
@@ -214,10 +222,16 @@ export function renderAudioMenu() {
 
 export function initAudioUi() {
   const btn = document.getElementById("audioBtn");
+  const menu = document.getElementById("audioMenu");
   if (btn) {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       toggleAudioMenu();
+    });
+  }
+  if (menu) {
+    menu.addEventListener("click", (event) => {
+      event.stopPropagation();
     });
   }
 

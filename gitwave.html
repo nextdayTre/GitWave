@@ -5544,7 +5544,7 @@ function getState() {
 		} : null,
 		audio: audioHooks.getAudio ? audioHooks.getAudio() : {
 			mode: "off",
-			gain: .55,
+			gain: .72,
 			subFeel: false,
 			speech: false,
 			active: false
@@ -5560,7 +5560,7 @@ var AUDIO_MODES = [
 ];
 var DEFAULT_AUDIO_SETTINGS = {
 	mode: "off",
-	gain: .55,
+	gain: .72,
 	subFeel: false,
 	speech: false
 };
@@ -6486,6 +6486,7 @@ var subFilter = null;
 var busyPulseTimer = 0;
 var ambientVoice = null;
 var lastAuditionAt = 0;
+var lastAudioError = "";
 var listeners = /* @__PURE__ */ new Set();
 function emitChange() {
 	const snapshot = getAudioSettings();
@@ -6500,7 +6501,10 @@ function onAudioChange(fn) {
 function getAudioSettings() {
 	return {
 		...settings,
-		active: settings.mode !== "off" && Boolean(audioCtx && audioCtx.state === "running")
+		active: settings.mode !== "off" && Boolean(audioCtx && audioCtx.state === "running"),
+		contextState: audioCtx ? audioCtx.state : "uninitialized",
+		sampleRate: audioCtx ? audioCtx.sampleRate : 0,
+		error: lastAudioError
 	};
 }
 function getAudioContextCtor() {
@@ -6509,32 +6513,45 @@ function getAudioContextCtor() {
 }
 function ensureGraph() {
 	if (audioCtx) {
-		if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+		if (audioCtx.state === "suspended") audioCtx.resume().then(() => emitChange()).catch((err) => {
+			lastAudioError = err instanceof Error ? err.message : String(err);
+			emitChange();
+		});
 		return audioCtx;
 	}
 	const Ctor = getAudioContextCtor();
-	if (!Ctor) return null;
-	try {
-		audioCtx = new Ctor();
-	} catch {
+	if (!Ctor) {
+		lastAudioError = "Web Audio API unavailable in this runtime";
+		emitChange();
 		return null;
 	}
+	try {
+		audioCtx = new Ctor();
+		lastAudioError = "";
+	} catch (err) {
+		lastAudioError = err instanceof Error ? err.message : String(err);
+		emitChange();
+		return null;
+	}
+	audioCtx.onstatechange = () => {
+		emitChange();
+	};
 	masterBus = audioCtx.createGain();
 	masterBus.gain.value = 1;
 	masterFilter = audioCtx.createBiquadFilter();
 	masterFilter.type = "lowpass";
-	masterFilter.frequency.value = 9200;
+	masterFilter.frequency.value = 9600;
 	masterFilter.Q.value = .7;
 	masterLimiter = audioCtx.createDynamicsCompressor();
-	masterLimiter.threshold.value = -10;
-	masterLimiter.knee.value = 12;
-	masterLimiter.ratio.value = 8;
-	masterLimiter.attack.value = .004;
-	masterLimiter.release.value = .12;
+	masterLimiter.threshold.value = -4;
+	masterLimiter.knee.value = 8;
+	masterLimiter.ratio.value = 10;
+	masterLimiter.attack.value = .003;
+	masterLimiter.release.value = .1;
 	masterGain = audioCtx.createGain();
-	masterGain.gain.value = settings.gain * .28;
+	masterGain.gain.value = settings.mode === "off" ? 0 : settings.gain * .9;
 	subBus = audioCtx.createGain();
-	subBus.gain.value = settings.subFeel ? .55 : 0;
+	subBus.gain.value = settings.mode !== "off" && settings.subFeel ? .95 : 0;
 	subFilter = audioCtx.createBiquadFilter();
 	subFilter.type = "lowpass";
 	subFilter.frequency.value = 210;
@@ -6545,17 +6562,43 @@ function ensureGraph() {
 	subFilter.connect(masterLimiter);
 	masterLimiter.connect(masterGain);
 	masterGain.connect(audioCtx.destination);
+	if (audioCtx.state !== "running") audioCtx.resume().then(() => emitChange()).catch((err) => {
+		lastAudioError = err instanceof Error ? err.message : String(err);
+		emitChange();
+	});
 	return audioCtx;
+}
+/**
+* Run an audio scheduling callback once the Web Audio clock is genuinely running.
+* Avoids WebView2 / WASAPI startup drops where fresh contexts start suspended.
+*/
+function runWhenReady(fn) {
+	const ac = ensureGraph();
+	if (!ac) return;
+	if (ac.state === "running") {
+		fn(ac);
+		return;
+	}
+	ac.resume().then(() => {
+		syncMasterGains();
+		emitChange();
+		if (settings.mode !== "off") fn(ac);
+	}).catch((err) => {
+		lastAudioError = err instanceof Error ? err.message : String(err);
+		emitChange();
+	});
 }
 function syncMasterGains() {
 	if (!audioCtx || !masterGain || !subBus) return;
 	const now = audioCtx.currentTime;
-	const targetGain = settings.mode === "off" ? 0 : settings.gain * .28;
+	const targetGain = settings.mode === "off" ? 0 : settings.gain * .9;
 	masterGain.gain.cancelScheduledValues(now);
-	masterGain.gain.setTargetAtTime(targetGain, now, .025);
-	const targetSub = settings.mode !== "off" && settings.subFeel ? .55 : 0;
+	masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+	masterGain.gain.linearRampToValueAtTime(targetGain, now + .025);
+	const targetSub = settings.mode !== "off" && settings.subFeel ? .95 : 0;
 	subBus.gain.cancelScheduledValues(now);
-	subBus.gain.setTargetAtTime(targetSub, now, .03);
+	subBus.gain.setValueAtTime(subBus.gain.value, now);
+	subBus.gain.linearRampToValueAtTime(targetSub, now + .03);
 }
 function makePeriodicWave(harmonics) {
 	if (!audioCtx || !harmonics) return null;
@@ -6569,13 +6612,13 @@ function makePeriodicWave(harmonics) {
 * Schedule one click-free tone on the Web Audio clock with optional stereo pan,
 * low-pass filter, custom PeriodicWave, and sparse Sub Feel monitor-cone pulse.
 */
-function scheduleTone({ startTime, durationSec = .14, freqHz = 261.63, gain = .14, pan = 0, cutoffHz = 3200, wave = null, type = "sine", attackSec = .012, releaseSec = .06, detuneCents = 0, subHz = 0, subGain = 0 }) {
+function scheduleTone({ startTime, durationSec = .16, freqHz = 261.63, gain = .14, pan = 0, cutoffHz = 3400, wave = null, type = "sine", attackSec = .012, releaseSec = .06, detuneCents = 0, subHz = 0, subGain = 0 }) {
 	if (!audioCtx || !masterBus || settings.mode === "off") return;
-	const t0 = Math.max(audioCtx.currentTime + .002, startTime);
-	const dur = Math.max(.03, durationSec);
-	const atk = Math.min(attackSec, dur * .4);
-	const rel = Math.min(releaseSec, dur * .65);
-	const peak = clamp(gain, .001, .45);
+	const t0 = Math.max(audioCtx.currentTime + .005, startTime);
+	const dur = Math.max(.04, durationSec);
+	const atk = Math.min(attackSec, dur * .35);
+	const rel = Math.min(releaseSec, dur * .6);
+	const peak = clamp(gain * 2.5, .01, .78);
 	const osc = audioCtx.createOscillator();
 	if (wave) osc.setPeriodicWave(wave);
 	else osc.type = type;
@@ -6588,10 +6631,10 @@ function scheduleTone({ startTime, durationSec = .14, freqHz = 261.63, gain = .1
 	const env = audioCtx.createGain();
 	env.gain.setValueAtTime(1e-4, t0);
 	env.gain.linearRampToValueAtTime(peak, t0 + atk);
-	const sustainEnd = Math.max(t0 + atk + .005, t0 + dur - rel);
+	const sustainEnd = Math.max(t0 + atk + .004, t0 + dur - rel);
 	env.gain.setValueAtTime(peak, sustainEnd);
 	env.gain.exponentialRampToValueAtTime(1e-4, t0 + dur);
-	env.gain.linearRampToValueAtTime(0, t0 + dur + .012);
+	env.gain.linearRampToValueAtTime(0, t0 + dur + .014);
 	let tailNode = env;
 	if (typeof audioCtx.createStereoPanner === "function") {
 		const panner = audioCtx.createStereoPanner();
@@ -6603,7 +6646,7 @@ function scheduleTone({ startTime, durationSec = .14, freqHz = 261.63, gain = .1
 	filter.connect(env);
 	tailNode.connect(masterBus);
 	osc.start(t0);
-	osc.stop(t0 + dur + .02);
+	osc.stop(t0 + dur + .025);
 	osc.onended = () => {
 		try {
 			osc.disconnect();
@@ -6617,16 +6660,18 @@ function scheduleTone({ startTime, durationSec = .14, freqHz = 261.63, gain = .1
 		subOsc.type = "sine";
 		subOsc.frequency.setValueAtTime(clamp(subHz, 40, 180), t0);
 		const subEnv = audioCtx.createGain();
-		const sPeak = clamp(subGain, .001, .4);
+		const sPeak = clamp(subGain * 2.2, .01, .65);
+		const subAtk = Math.min(Math.max(.014, atk), dur * .4);
+		const subSustainEnd = Math.max(t0 + subAtk + .004, sustainEnd);
 		subEnv.gain.setValueAtTime(1e-4, t0);
-		subEnv.gain.linearRampToValueAtTime(sPeak, t0 + Math.max(.014, atk));
-		subEnv.gain.setValueAtTime(sPeak, sustainEnd);
-		subEnv.gain.exponentialRampToValueAtTime(1e-4, t0 + dur + .02);
-		subEnv.gain.linearRampToValueAtTime(0, t0 + dur + .035);
+		subEnv.gain.linearRampToValueAtTime(sPeak, t0 + subAtk);
+		subEnv.gain.setValueAtTime(sPeak, subSustainEnd);
+		subEnv.gain.exponentialRampToValueAtTime(1e-4, t0 + dur + .025);
+		subEnv.gain.linearRampToValueAtTime(0, t0 + dur + .04);
 		subOsc.connect(subEnv);
 		subEnv.connect(subBus);
 		subOsc.start(t0);
-		subOsc.stop(t0 + dur + .045);
+		subOsc.stop(t0 + dur + .05);
 		subOsc.onended = () => {
 			try {
 				subOsc.disconnect();
@@ -6657,18 +6702,18 @@ function syncAmbientVoice(config) {
 	const profile = activityProfile(config.activity);
 	const wave = makePeriodicWave(sig.harmonics);
 	const now = audioCtx.currentTime;
-	const targetGain = config.activity === "idle" ? .028 : .055 + profile.energy * .04;
+	const targetGain = config.activity === "idle" ? .16 : .22 + profile.energy * .12;
 	if (!ambientVoice) {
 		const osc = audioCtx.createOscillator();
 		if (wave) osc.setPeriodicWave(wave);
 		osc.frequency.setValueAtTime(sig.baseHz, now);
 		const filter = audioCtx.createBiquadFilter();
 		filter.type = "lowpass";
-		filter.frequency.setValueAtTime(sig.cutoffHz * .55, now);
+		filter.frequency.setValueAtTime(sig.cutoffHz * .65, now);
 		filter.Q.value = .8;
 		const gain = audioCtx.createGain();
 		gain.gain.setValueAtTime(1e-4, now);
-		gain.gain.setTargetAtTime(targetGain, now, .12);
+		gain.gain.setTargetAtTime(targetGain, now, .1);
 		const panner = typeof audioCtx.createStereoPanner === "function" ? audioCtx.createStereoPanner() : null;
 		if (panner) {
 			panner.pan.setValueAtTime(sig.pan, now);
@@ -6686,7 +6731,7 @@ function syncAmbientVoice(config) {
 		subOsc.frequency.setValueAtTime(sig.subHz, now);
 		const subGain = audioCtx.createGain();
 		subGain.gain.setValueAtTime(1e-4, now);
-		subGain.gain.setTargetAtTime(settings.subFeel && config.activity !== "idle" ? .14 : 1e-4, now, .12);
+		subGain.gain.setTargetAtTime(settings.subFeel ? .34 : 1e-4, now, .1);
 		subOsc.connect(subGain);
 		if (subBus) subGain.connect(subBus);
 		osc.start(now);
@@ -6703,11 +6748,11 @@ function syncAmbientVoice(config) {
 	}
 	if (wave) ambientVoice.osc.setPeriodicWave(wave);
 	ambientVoice.osc.frequency.setTargetAtTime(sig.baseHz, now, .08);
-	ambientVoice.filter.frequency.setTargetAtTime(sig.cutoffHz * .55, now, .08);
-	ambientVoice.gain.gain.setTargetAtTime(targetGain, now, .09);
+	ambientVoice.filter.frequency.setTargetAtTime(sig.cutoffHz * .65, now, .08);
+	ambientVoice.gain.gain.setTargetAtTime(targetGain, now, .08);
 	if (ambientVoice.panner) ambientVoice.panner.pan.setTargetAtTime(sig.pan, now, .08);
 	ambientVoice.subOsc.frequency.setTargetAtTime(sig.subHz, now, .08);
-	ambientVoice.subGain.gain.setTargetAtTime(settings.subFeel && config.activity !== "idle" ? .14 : 1e-4, now, .09);
+	ambientVoice.subGain.gain.setTargetAtTime(settings.subFeel ? .34 : 1e-4, now, .08);
 }
 function clearBusyPulse() {
 	if (busyPulseTimer) {
@@ -6729,16 +6774,18 @@ function scheduleBusyPulse(config) {
 		const wave = makePeriodicWave(sig.harmonics);
 		const p = agentActivityMotif(ctx.agent.activity).pulseNote;
 		if (!p) return;
-		scheduleTone({
-			startTime: audioCtx.currentTime + .005,
-			durationSec: p.durationSec,
-			freqHz: sig.baseHz * p.ratio,
-			gain: p.gain,
-			pan: clamp(sig.pan + p.pan * .4, -.8, .8),
-			cutoffHz: sig.cutoffHz * .72,
-			wave,
-			subHz: sig.subHz,
-			subGain: .09
+		runWhenReady((ac) => {
+			scheduleTone({
+				startTime: ac.currentTime + .008,
+				durationSec: p.durationSec,
+				freqHz: sig.baseHz * p.ratio,
+				gain: p.gain * 1.4,
+				pan: clamp(sig.pan + p.pan * .4, -.8, .8),
+				cutoffHz: sig.cutoffHz * .78,
+				wave,
+				subHz: sig.subHz,
+				subGain: .18
+			});
 		});
 	}, motif.pulseIntervalMs);
 }
@@ -6754,30 +6801,34 @@ function setAudioSettings(patch, opts = {}) {
 	syncMasterGains();
 	if (settings.mode === "ambient") {
 		clearBusyPulse();
-		syncAmbientVoice(ctx.agent);
+		runWhenReady(() => syncAmbientVoice(ctx.agent));
 	} else if (settings.mode === "earcons") {
 		stopAmbientVoice();
 		scheduleBusyPulse(ctx.agent);
 	}
-	if (prev.mode === "off" && settings.mode !== "off" && !opts.silent && audioCtx) {
-		const now = audioCtx.currentTime;
+	if (prev.mode === "off" && settings.mode !== "off" && !opts.silent) runWhenReady((ac) => {
+		const now = ac.currentTime;
 		scheduleTone({
-			startTime: now + .01,
-			durationSec: .14,
+			startTime: now + .015,
+			durationSec: .18,
 			freqHz: 261.63,
-			gain: .11,
-			pan: -.2,
-			cutoffHz: 2800
+			gain: .16,
+			pan: -.25,
+			cutoffHz: 3200,
+			subHz: 65.4,
+			subGain: .22
 		});
 		scheduleTone({
-			startTime: now + .09,
-			durationSec: .2,
+			startTime: now + .1,
+			durationSec: .26,
 			freqHz: 392,
-			gain: .12,
-			pan: .2,
-			cutoffHz: 3200
+			gain: .18,
+			pan: .25,
+			cutoffHz: 3800,
+			subHz: 98,
+			subGain: .24
 		});
-	}
+	});
 	emitChange();
 	return getAudioSettings();
 }
@@ -6820,118 +6871,120 @@ function slotHasRelease(slot) {
 }
 function playSlotGrain(slot, index, total = 32) {
 	if (settings.mode === "off" || !slot) return;
-	if (!ensureGraph() || !audioCtx) return;
 	const cue = slotAcousticCue(slot, index, total, slotHasRelease(slot), ctx.prs.reduce((acc, pr) => Math.max(acc, pr.tension), 0));
 	const harmonics = activeWavetableHarmonics();
-	const wave = harmonics ? makePeriodicWave(harmonics) : null;
-	const now = audioCtx.currentTime;
-	scheduleTone({
-		startTime: now + .004,
-		durationSec: cue.durationSec,
-		freqHz: cue.freqHz,
-		gain: cue.gain,
-		pan: cue.pan,
-		cutoffHz: cue.cutoffHz,
-		wave: cue.empty ? null : wave,
-		type: "sine",
-		subHz: cue.subHz,
-		subGain: cue.subGain
-	});
-	if (cue.isMerge && !cue.empty) scheduleTone({
-		startTime: now + .012,
-		durationSec: cue.durationSec * 1.15,
-		freqHz: cue.freqHz * 1.4983,
-		gain: cue.gain * .55,
-		pan: clamp(cue.pan + .08, -.85, .85),
-		cutoffHz: cue.cutoffHz,
-		wave
-	});
-	if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
-		startTime: now + .016,
-		durationSec: cue.durationSec * 1.1,
-		freqHz: cue.freqHz * 2,
-		gain: cue.gain * (.28 + cue.agentShimmer * .24),
-		pan: clamp(cue.pan - .1, -.85, .85),
-		cutoffHz: Math.min(6200, cue.cutoffHz + 1200),
-		type: "sine"
-	});
-	if (cue.hasRelease) scheduleTone({
-		startTime: now + .01,
-		durationSec: .28,
-		freqHz: 1046.5,
-		gain: .12,
-		pan: cue.pan,
-		cutoffHz: 5400,
-		type: "sine"
+	runWhenReady((ac) => {
+		const wave = harmonics ? makePeriodicWave(harmonics) : null;
+		const now = ac.currentTime;
+		scheduleTone({
+			startTime: now + .008,
+			durationSec: cue.durationSec,
+			freqHz: cue.freqHz,
+			gain: cue.gain,
+			pan: cue.pan,
+			cutoffHz: cue.cutoffHz,
+			wave: cue.empty ? null : wave,
+			type: "sine",
+			subHz: cue.subHz,
+			subGain: cue.subGain
+		});
+		if (cue.isMerge && !cue.empty) scheduleTone({
+			startTime: now + .016,
+			durationSec: cue.durationSec * 1.15,
+			freqHz: cue.freqHz * 1.4983,
+			gain: cue.gain * .58,
+			pan: clamp(cue.pan + .08, -.85, .85),
+			cutoffHz: cue.cutoffHz,
+			wave
+		});
+		if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
+			startTime: now + .02,
+			durationSec: cue.durationSec * 1.1,
+			freqHz: cue.freqHz * 2,
+			gain: cue.gain * (.3 + cue.agentShimmer * .24),
+			pan: clamp(cue.pan - .1, -.85, .85),
+			cutoffHz: Math.min(6400, cue.cutoffHz + 1200),
+			type: "sine"
+		});
+		if (cue.hasRelease) scheduleTone({
+			startTime: now + .014,
+			durationSec: .3,
+			freqHz: 1046.5,
+			gain: .14,
+			pan: cue.pan,
+			cutoffHz: 5600,
+			type: "sine"
+		});
 	});
 }
 function playAudioGlance(opts = {}) {
 	if (!ctx.doc || !ctx.window || !ctx.slots?.length) return null;
 	if (settings.mode === "off" && opts.autoEnable !== false) setAudioSettings({ mode: "earcons" }, { silent: true });
-	if (!ensureGraph() || !audioCtx) return null;
 	const durationSec = typeof opts.durationSec === "number" ? opts.durationSec : 1.6;
 	const plan = buildAudioGlancePlan(ctx.slots, ctx.doc.tags, ctx.window, ctx.prs, durationSec);
 	const harmonics = activeWavetableHarmonics();
-	const wave = harmonics ? makePeriodicWave(harmonics) : null;
-	const t0 = audioCtx.currentTime + .03;
-	for (const ev of plan) if (ev.kind === "slot" && ev.cue) {
-		const cue = ev.cue;
-		scheduleTone({
+	runWhenReady((ac) => {
+		const wave = harmonics ? makePeriodicWave(harmonics) : null;
+		const t0 = ac.currentTime + .035;
+		for (const ev of plan) if (ev.kind === "slot" && ev.cue) {
+			const cue = ev.cue;
+			scheduleTone({
+				startTime: t0 + ev.offsetSec,
+				durationSec: ev.durationSec,
+				freqHz: cue.freqHz,
+				gain: ev.gain,
+				pan: cue.pan,
+				cutoffHz: cue.cutoffHz,
+				wave: cue.empty ? null : wave,
+				type: "sine",
+				attackSec: .009,
+				releaseSec: Math.min(.055, ev.durationSec * .55),
+				subHz: ev.subHz ?? 0,
+				subGain: ev.subGain ?? 0
+			});
+			if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
+				startTime: t0 + ev.offsetSec + .008,
+				durationSec: ev.durationSec * .9,
+				freqHz: cue.freqHz * 2,
+				gain: ev.gain * (.28 + cue.agentShimmer * .22),
+				pan: cue.pan,
+				cutoffHz: 5800,
+				type: "sine"
+			});
+		} else if (ev.kind === "release") scheduleTone({
 			startTime: t0 + ev.offsetSec,
 			durationSec: ev.durationSec,
-			freqHz: cue.freqHz,
+			freqHz: ev.freqHz ?? 1046.5,
 			gain: ev.gain,
-			pan: cue.pan,
-			cutoffHz: cue.cutoffHz,
-			wave: cue.empty ? null : wave,
-			type: "sine",
-			attackSec: .009,
-			releaseSec: Math.min(.055, ev.durationSec * .55),
-			subHz: ev.subHz ?? 0,
-			subGain: ev.subGain ?? 0
-		});
-		if (cue.agentShimmer > 0 && !cue.empty) scheduleTone({
-			startTime: t0 + ev.offsetSec + .008,
-			durationSec: ev.durationSec * .9,
-			freqHz: cue.freqHz * 2,
-			gain: ev.gain * (.25 + cue.agentShimmer * .2),
-			pan: cue.pan,
-			cutoffHz: 5800,
+			pan: ev.pan,
+			cutoffHz: 6e3,
 			type: "sine"
 		});
-	} else if (ev.kind === "release") scheduleTone({
-		startTime: t0 + ev.offsetSec,
-		durationSec: ev.durationSec,
-		freqHz: ev.freqHz ?? 1046.5,
-		gain: ev.gain,
-		pan: ev.pan,
-		cutoffHz: 6e3,
-		type: "sine"
+		else if (ev.kind === "tension") {
+			const root = ev.freqHz ?? 261.63;
+			scheduleTone({
+				startTime: t0 + ev.offsetSec,
+				durationSec: ev.durationSec,
+				freqHz: root,
+				gain: ev.gain,
+				pan: -.25,
+				cutoffHz: 2400,
+				type: "triangle",
+				subHz: ev.subHz ?? 58,
+				subGain: ev.subGain ?? .22
+			});
+			scheduleTone({
+				startTime: t0 + ev.offsetSec,
+				durationSec: ev.durationSec,
+				freqHz: root * 1.4983,
+				detuneCents: 9,
+				gain: ev.gain * .75,
+				pan: .25,
+				cutoffHz: 2600,
+				type: "sine"
+			});
+		}
 	});
-	else if (ev.kind === "tension") {
-		const root = ev.freqHz ?? 261.63;
-		scheduleTone({
-			startTime: t0 + ev.offsetSec,
-			durationSec: ev.durationSec,
-			freqHz: root,
-			gain: ev.gain,
-			pan: -.25,
-			cutoffHz: 2200,
-			type: "triangle",
-			subHz: ev.subHz ?? 58,
-			subGain: ev.subGain ?? .14
-		});
-		scheduleTone({
-			startTime: t0 + ev.offsetSec,
-			durationSec: ev.durationSec,
-			freqHz: root * 1.4983,
-			detuneCents: 9,
-			gain: ev.gain * .72,
-			pan: .25,
-			cutoffHz: 2400,
-			type: "sine"
-		});
-	}
 	const summary = describeGlancePlain(ctx.doc, ctx.slots, ctx.prs);
 	announce(summary);
 	if (settings.speech || opts.speak) speakPlain(summary);
@@ -6947,38 +7000,39 @@ function auditionAgent(config = ctx.agent, opts = {}) {
 		if (opts.autoEnable) setAudioSettings({ mode: "earcons" }, { silent: true });
 		else return;
 	}
-	if (!ensureGraph() || !audioCtx) return;
 	const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
 	if (opts.throttleMs && nowMs - lastAuditionAt < opts.throttleMs) return;
 	lastAuditionAt = nowMs;
 	const sig = agentAudioSignature(config);
-	const wave = makePeriodicWave(sig.harmonics);
 	const motif = agentActivityMotif(config.activity);
-	const t0 = audioCtx.currentTime + .008;
-	if (opts.short) {
-		scheduleTone({
-			startTime: t0,
-			durationSec: .2,
-			freqHz: sig.baseHz,
-			gain: .14,
-			pan: sig.pan,
+	runWhenReady((ac) => {
+		const wave = makePeriodicWave(sig.harmonics);
+		const t0 = ac.currentTime + .015;
+		if (opts.short) {
+			scheduleTone({
+				startTime: t0,
+				durationSec: .22,
+				freqHz: sig.baseHz,
+				gain: .18,
+				pan: sig.pan,
+				cutoffHz: sig.cutoffHz,
+				wave,
+				subHz: sig.subHz,
+				subGain: .24
+			});
+			return;
+		}
+		for (const note of motif.notes) scheduleTone({
+			startTime: t0 + note.offsetSec,
+			durationSec: Math.max(.16, note.durationSec),
+			freqHz: sig.baseHz * note.ratio,
+			gain: Math.max(.14, note.gain),
+			pan: clamp(sig.pan + note.pan * .55, -.85, .85),
 			cutoffHz: sig.cutoffHz,
 			wave,
 			subHz: sig.subHz,
-			subGain: .16
+			subGain: .22
 		});
-		return;
-	}
-	for (const note of motif.notes) scheduleTone({
-		startTime: t0 + note.offsetSec,
-		durationSec: note.durationSec,
-		freqHz: sig.baseHz * note.ratio,
-		gain: note.gain,
-		pan: clamp(sig.pan + note.pan * .55, -.85, .85),
-		cutoffHz: sig.cutoffHz,
-		wave,
-		subHz: sig.subHz,
-		subGain: .14
 	});
 	if (opts.announce) {
 		const line = describeAgentPlain(config);
@@ -6989,10 +7043,9 @@ function auditionAgent(config = ctx.agent, opts = {}) {
 function notifyAgentChange(prevAgent, nextAgent) {
 	if (!nextAgent) return;
 	if (settings.mode === "off") return;
-	if (!ensureGraph() || !audioCtx) return;
 	const activityChanged = !prevAgent || prevAgent.activity !== nextAgent.activity;
 	const formulaChanged = !prevAgent || prevAgent.formula !== nextAgent.formula;
-	if (settings.mode === "ambient") syncAmbientVoice(nextAgent);
+	if (settings.mode === "ambient") runWhenReady(() => syncAmbientVoice(nextAgent));
 	if (activityChanged) {
 		auditionAgent(nextAgent);
 		scheduleBusyPulse(nextAgent);
@@ -7000,86 +7053,88 @@ function notifyAgentChange(prevAgent, nextAgent) {
 }
 function playGestureCue(id, detail = "") {
 	if (settings.mode === "off") return;
-	if (!ensureGraph() || !audioCtx) return;
 	const durMs = gestureDuration(id);
 	const durSec = Math.min(2, Math.max(.55, durMs / 1600));
 	const steps = 5;
 	const stepSec = durSec / steps;
 	const sig = agentAudioSignature(ctx.agent);
-	const wave = makePeriodicWave(sig.harmonics);
-	const t0 = audioCtx.currentTime + .01;
-	for (let i = 0; i < steps; i++) {
-		const env = gestureAcousticEnvelope(gesturePose(id, (i + .5) / steps * durMs, detail));
-		if (!env.active) continue;
-		if (env.spread > .18) {
-			scheduleTone({
+	runWhenReady((ac) => {
+		const wave = makePeriodicWave(sig.harmonics);
+		const t0 = ac.currentTime + .015;
+		for (let i = 0; i < steps; i++) {
+			const env = gestureAcousticEnvelope(gesturePose(id, (i + .5) / steps * durMs, detail));
+			if (!env.active) continue;
+			if (env.spread > .18) {
+				scheduleTone({
+					startTime: t0 + i * stepSec,
+					durationSec: stepSec * 1.25,
+					freqHz: sig.baseHz * env.pitchMult * .94,
+					gain: env.gain * .72,
+					pan: -env.spread,
+					cutoffHz: env.cutoffHz,
+					wave,
+					subHz: env.subHz,
+					subGain: env.subGain * .7
+				});
+				scheduleTone({
+					startTime: t0 + i * stepSec,
+					durationSec: stepSec * 1.25,
+					freqHz: sig.baseHz * env.pitchMult * 1.06,
+					gain: env.gain * .72,
+					pan: env.spread,
+					cutoffHz: env.cutoffHz,
+					wave
+				});
+			} else scheduleTone({
 				startTime: t0 + i * stepSec,
 				durationSec: stepSec * 1.25,
-				freqHz: sig.baseHz * env.pitchMult * .94,
-				gain: env.gain * .65,
-				pan: -env.spread,
+				freqHz: sig.baseHz * env.pitchMult,
+				gain: env.gain,
+				pan: 0,
 				cutoffHz: env.cutoffHz,
 				wave,
 				subHz: env.subHz,
-				subGain: env.subGain * .6
+				subGain: env.subGain
 			});
-			scheduleTone({
-				startTime: t0 + i * stepSec,
-				durationSec: stepSec * 1.25,
-				freqHz: sig.baseHz * env.pitchMult * 1.06,
-				gain: env.gain * .65,
-				pan: env.spread,
-				cutoffHz: env.cutoffHz,
-				wave
+			if (env.beaconGain > .08 && i === 3) scheduleTone({
+				startTime: t0 + i * stepSec + .02,
+				durationSec: .24,
+				freqHz: env.beaconHz,
+				gain: env.beaconGain,
+				pan: 0,
+				cutoffHz: 5200,
+				type: "sine"
 			});
-		} else scheduleTone({
-			startTime: t0 + i * stepSec,
-			durationSec: stepSec * 1.25,
-			freqHz: sig.baseHz * env.pitchMult,
-			gain: env.gain,
-			pan: 0,
-			cutoffHz: env.cutoffHz,
-			wave,
-			subHz: env.subHz,
-			subGain: env.subGain
-		});
-		if (env.beaconGain > .08 && i === 3) scheduleTone({
-			startTime: t0 + i * stepSec + .02,
-			durationSec: .24,
-			freqHz: env.beaconHz,
-			gain: env.beaconGain,
-			pan: 0,
-			cutoffHz: 5200,
-			type: "sine"
-		});
-	}
+		}
+	});
 }
 function playDiffStepCue(adds, dels) {
 	if (settings.mode === "off") return;
-	if (!ensureGraph() || !audioCtx) return;
 	const cue = diffCueFromCounts(adds, dels);
-	const t0 = audioCtx.currentTime + .005;
-	if (cue.delGain > 0) scheduleTone({
-		startTime: t0,
-		durationSec: .13,
-		freqHz: cue.delHz,
-		gain: cue.delGain,
-		pan: cue.delPan,
-		cutoffHz: 2100,
-		type: "triangle",
-		subHz: 55,
-		subGain: .11
-	});
-	if (cue.addGain > 0) scheduleTone({
-		startTime: t0 + (cue.delGain > 0 ? .06 : 0),
-		durationSec: .16,
-		freqHz: cue.addHz,
-		gain: cue.addGain,
-		pan: cue.addPan,
-		cutoffHz: 3800,
-		type: "sine",
-		subHz: 82,
-		subGain: .11
+	runWhenReady((ac) => {
+		const t0 = ac.currentTime + .01;
+		if (cue.delGain > 0) scheduleTone({
+			startTime: t0,
+			durationSec: .14,
+			freqHz: cue.delHz,
+			gain: cue.delGain,
+			pan: cue.delPan,
+			cutoffHz: 2200,
+			type: "triangle",
+			subHz: 55,
+			subGain: .18
+		});
+		if (cue.addGain > 0) scheduleTone({
+			startTime: t0 + (cue.delGain > 0 ? .06 : 0),
+			durationSec: .17,
+			freqHz: cue.addHz,
+			gain: cue.addGain,
+			pan: cue.addPan,
+			cutoffHz: 4e3,
+			type: "sine",
+			subHz: 82,
+			subGain: .18
+		});
 	});
 }
 function speechAvailable() {
@@ -7291,14 +7346,20 @@ function renderAudioMenu() {
 		toggleRow.appendChild(speechBtn);
 	}
 	host.appendChild(toggleRow);
+	const diagText = st.error ? `Audio error: ${st.error}` : st.mode === "off" ? "Audio engine muted — choose Earcons or press G" : `Audio engine: ${st.contextState}${st.sampleRate ? ` · ${st.sampleRate} Hz` : ""}`;
+	host.appendChild(el$1("div", "am-diag", diagText));
 	const legend = el$1("p", "am-legend", "Left → Right is Past → Present. Higher pitch means more activity. Shimmer marks AI agent work. Press M to mute anytime.");
 	host.appendChild(legend);
 }
 function initAudioUi() {
 	const btn = document.getElementById("audioBtn");
+	const menu = document.getElementById("audioMenu");
 	if (btn) btn.addEventListener("click", (event) => {
 		event.stopPropagation();
 		toggleAudioMenu();
+	});
+	if (menu) menu.addEventListener("click", (event) => {
+		event.stopPropagation();
 	});
 	document.addEventListener("click", (event) => {
 		if (!menuOpen) return;
@@ -25904,6 +25965,13 @@ select:focus {
 
 .am-toggle.is-active .am-toggle-sub {
   color: var(--ok);
+}
+
+.am-diag {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--dimmer);
+  letter-spacing: 0.03em;
 }
 
 .am-legend {

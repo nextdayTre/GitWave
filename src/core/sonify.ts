@@ -42,7 +42,7 @@ export interface AudioSettingsPatch {
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   mode: "off",
-  gain: 0.55,
+  gain: 0.72,
   subFeel: false,
   speech: false,
 };

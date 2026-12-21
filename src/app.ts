@@ -736,7 +736,7 @@ export function getState() {
       : null,
     audio: audioHooks.getAudio
       ? audioHooks.getAudio()
-      : { mode: "off", gain: 0.55, subFeel: false, speech: false, active: false },
+      : { mode: "off", gain: 0.72, subFeel: false, speech: false, active: false },
     hash: typeof location !== "undefined" ? location.hash : "",
   };
 }
