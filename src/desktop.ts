@@ -256,6 +256,48 @@ export function initDesktopBridge(): void {
       return;
     }
 
+    if (action.method === "readStandaloneFile") {
+      const relPath = typeof params.path === "string" ? params.path : "";
+      const standaloneDir = typeof params.standaloneDir === "string" ? params.standaloneDir : "";
+      try {
+        const file = await invoke<Record<string, unknown>>("read_standalone_file", {
+          relPath,
+        });
+        gw.setFilePreview?.({ ...file, standalone: true, standaloneDir });
+      } catch (err) {
+        gw.setFilePreview?.({
+          path: relPath,
+          standalone: true,
+          standaloneDir,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (action.method === "readAsset") {
+      const relPath = typeof params.path === "string" ? params.path : "";
+      const key = typeof params.key === "string" ? params.key : undefined;
+      const standaloneDir = typeof params.standaloneDir === "string" ? params.standaloneDir : "";
+      try {
+        const asset = standaloneDir
+          ? await invoke<Record<string, unknown>>("read_standalone_asset", { relPath })
+          : await invoke<Record<string, unknown>>("read_repo_asset", {
+              repoPath: activeRepoPath,
+              relPath,
+            });
+        gw.setAssetPreview?.({ ...asset, key, standaloneDir: standaloneDir || undefined });
+      } catch (err) {
+        gw.setAssetPreview?.({
+          key,
+          path: relPath,
+          standaloneDir: standaloneDir || undefined,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
     if (action.method === "pickFolder") {
       try {
         const picked = await invoke<string | null>("pick_workspace_folder");
@@ -554,6 +596,13 @@ export function initDesktopBridge(): void {
         activeRepo: string | null;
         repos: unknown[];
         snapshot?: { unborn?: boolean; doc?: unknown; sync?: { repoPath?: string; repoName?: string } } | null;
+        startupFile?: {
+          mode?: "repo" | "standalone";
+          path?: string;
+          absPath?: string;
+          standaloneDir?: string;
+          file?: Record<string, unknown> | null;
+        } | null;
       }>("bootstrap_workspace");
       cachedRepos = Array.isArray(boot.repos) ? boot.repos : [];
       if (boot.snapshot && !boot.snapshot.unborn && boot.snapshot.doc) {
@@ -581,6 +630,20 @@ export function initDesktopBridge(): void {
           onAction: handleAction,
           agent: { liveConnected: true, visible: true, task: "Desktop ready — pick a repository" },
         });
+      }
+
+      /* If launched with a file argument (e.g. Windows "Open With" .md), open it straight in Rendered Preview */
+      if (boot.startupFile?.path) {
+        if (boot.startupFile.mode === "standalone") {
+          gw.openFilePreview?.(boot.startupFile.path, {
+            standalone: true,
+            standaloneDir: boot.startupFile.standaloneDir,
+            absPath: boot.startupFile.absPath,
+            preloaded: boot.startupFile.file ?? undefined,
+          });
+        } else {
+          gw.openFilePreview?.(boot.startupFile.path);
+        }
       }
     } catch {
       /* keep bundled demo loaded cleanly */

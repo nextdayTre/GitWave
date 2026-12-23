@@ -24,6 +24,7 @@ import {
   exportRepoSnapshotAsync,
   getLocalSyncStatus,
   getRepoFingerprint,
+  readRepoAssetSafe,
   readRepoFileSafe,
 } from "./lib/git-snapshot.mjs";
 
@@ -334,6 +335,34 @@ const LIVE_BRIDGE_JS = `/* GitWave Local Live Companion Bridge (injected only on
   }
 
   function sendAction(action) {
+    if (action && action.method === "readAsset") {
+      var assetPath = action.params && action.params.path ? String(action.params.path) : "";
+      var assetKey = action.params && action.params.key ? String(action.params.key) : undefined;
+      return fetch("/api/asset?path=" + encodeURIComponent(assetPath))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (window.gitwave && window.gitwave.setAssetPreview) {
+            if (data && data.ok && data.asset) {
+              window.gitwave.setAssetPreview(Object.assign({}, data.asset, { key: assetKey }));
+            } else {
+              window.gitwave.setAssetPreview({
+                key: assetKey,
+                path: assetPath,
+                error: (data && data.error) || "could not load image",
+              });
+            }
+          }
+        })
+        .catch(function () {
+          if (window.gitwave && window.gitwave.setAssetPreview) {
+            window.gitwave.setAssetPreview({
+              key: assetKey,
+              path: assetPath,
+              error: "live companion unavailable",
+            });
+          }
+        });
+    }
     if (action && action.method === "readFile") {
       var relPath = action.params && action.params.path ? String(action.params.path) : "";
       return fetch("/api/file?path=" + encodeURIComponent(relPath))
@@ -668,6 +697,20 @@ const server = createServer(async (req, res) => {
       const relPath = url.searchParams.get("path") || "";
       const file = readRepoFileSafe(activeRepoPath, relPath);
       jsonResponse(res, 200, { ok: true, file });
+    } catch (error) {
+      jsonResponse(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (pathname === "/api/asset") {
+    try {
+      const relPath = url.searchParams.get("path") || "";
+      const asset = readRepoAssetSafe(activeRepoPath, relPath);
+      jsonResponse(res, 200, { ok: true, asset });
     } catch (error) {
       jsonResponse(res, 400, {
         ok: false,

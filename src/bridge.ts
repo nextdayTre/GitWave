@@ -60,7 +60,8 @@ import {
 } from "./core/view.ts";
 import { startDepthScan } from "./render/depth.js";
 import { setUiMode } from "./ui/controls.js";
-import { closeDiffView, openDiffView, openFileView, openWorkingTreeDiff } from "./ui/diff.js";
+import { closeDiffView, getFileViewMode, openDiffView, openFileView, openWorkingTreeDiff } from "./ui/diff.js";
+import { receiveResolvedAsset, scrollToDocAnchor } from "./ui/doc-viewer.js";
 import { goToTourStep, nextTourStep, prevTourStep, startTour, stopTour } from "./ui/tour.js";
 import { announce } from "./ui/status.ts";
 
@@ -158,6 +159,7 @@ export function createBridge() {
       "gesture",
       "audio",
       "stimulusField",
+      "documentViewer",
     ] as const,
 
     getState(): BridgeEnvelope {
@@ -522,6 +524,9 @@ export function createBridge() {
           ctx.diffOpen = false;
           ctx.diffTarget = "commit";
           ctx.diffFile = null;
+          ctx.docParsed = null;
+          ctx.docAnchor = null;
+          ctx.docAssetCache.clear();
           if (p.preserveMode === false) ctx.browserOpen = false;
         }
         installDocument(parsed.doc, nextView);
@@ -568,10 +573,25 @@ export function createBridge() {
       return ok({ diffOpen: true, diffTarget: "working-tree", file: filePath ?? null });
     },
 
-    openFilePreview(filePath: string): BridgeEnvelope {
+    openFilePreview(
+      filePath: string,
+      opts?: {
+        anchor?: string;
+        viewMode?: "rendered" | "raw";
+        standalone?: boolean;
+        standaloneDir?: string;
+        absPath?: string;
+        preloaded?: Record<string, unknown>;
+      }
+    ): BridgeEnvelope {
       if (!ctx.model || !ctx.view) return fail("NOT_READY", "no repository loaded");
-      openFileView(String(filePath ?? ""));
-      return ok({ diffOpen: true, diffTarget: "file", path: filePath });
+      openFileView(String(filePath ?? ""), opts ?? {});
+      return ok({
+        diffOpen: true,
+        diffTarget: "file",
+        path: filePath,
+        anchor: opts?.anchor ?? null,
+      });
     },
 
     setFilePreview(data: {
@@ -582,6 +602,12 @@ export function createBridge() {
       truncated?: boolean;
       content?: string;
       error?: string;
+      standalone?: boolean;
+      standaloneDir?: string;
+      absPath?: string;
+      isImage?: boolean;
+      mime?: string;
+      dataBase64?: string;
     }): BridgeEnvelope {
       if (!data || typeof data.path !== "string") {
         return fail("INVALID_FILE", "file preview requires a path");
@@ -591,6 +617,58 @@ export function createBridge() {
         requestRender();
       }
       return ok({ path: data.path, loaded: !data.error });
+    },
+
+    setAssetPreview(data: {
+      key?: string;
+      path: string;
+      mime?: string;
+      sizeBytes?: number;
+      dataBase64?: string;
+      standaloneDir?: string;
+      error?: string;
+    }): BridgeEnvelope {
+      if (!data || typeof data.path !== "string") {
+        return fail("INVALID_ASSET", "asset preview requires a path");
+      }
+      receiveResolvedAsset(data);
+      return ok({ path: data.path, loaded: !data.error });
+    },
+
+    getDocumentOutline(): BridgeEnvelope {
+      if (!ctx.diffOpen || ctx.diffTarget !== "file" || !ctx.diffFile) {
+        return ok(null);
+      }
+      const parsed = ctx.docParsed;
+      if (!parsed) {
+        return ok({
+          path: ctx.diffFile,
+          mode: getFileViewMode(),
+          title: ctx.diffFile,
+          headings: [],
+          figures: [],
+          links: [],
+          wordCount: 0,
+          plainSummary: "",
+        });
+      }
+      return ok({
+        path: ctx.diffFile,
+        mode: getFileViewMode(),
+        title: parsed.title,
+        headings: parsed.headings,
+        figures: parsed.figures,
+        links: parsed.links,
+        wordCount: parsed.wordCount,
+        readingMinutes: parsed.readingMinutes,
+        plainSummary: parsed.plainSummary,
+      });
+    },
+
+    scrollToHeading(anchorId: string): BridgeEnvelope {
+      const found = scrollToDocAnchor(String(anchorId ?? ""));
+      if (!found) return fail("NOT_FOUND", `heading or figure "${anchorId}" not found`);
+      return ok({ anchor: anchorId, scrolled: true });
     },
 
     startTour(opts?: { index?: number; autoplay?: boolean }): BridgeEnvelope {
@@ -691,8 +769,16 @@ export function createBridge() {
               ? p.path
               : typeof p.filePath === "string"
                 ? p.filePath
-                : ""
+                : "",
+            {
+              anchor: typeof p.anchor === "string" ? p.anchor : undefined,
+              viewMode: p.viewMode === "raw" || p.viewMode === "rendered" ? p.viewMode : undefined,
+            }
           );
+        case "getDocumentOutline":
+          return api.getDocumentOutline();
+        case "scrollToHeading":
+          return api.scrollToHeading(String(p.anchor ?? p.id ?? ""));
         case "startTour":
           return api.startTour({
             index: typeof p.index === "number" ? p.index : 0,

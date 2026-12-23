@@ -29,6 +29,7 @@ import { gestureDef, gesturePose } from "./core/gesture.ts";
 import type { GestureId, GesturePose } from "./core/gesture.ts";
 import { initialTourState } from "./core/tour.ts";
 import type { TourState } from "./core/tour.ts";
+import type { MarkdownDocument } from "./core/markdown.ts";
 import type { CommitFileChange, GitRef, Model, RepoDoc, View } from "./core/types.ts";
 
 export interface LiveWorkingChange extends CommitFileChange {
@@ -81,6 +82,26 @@ export interface FilePreviewState {
   binary?: boolean;
   truncated?: boolean;
   content?: string;
+  error?: string;
+  /** True when opened outside any Git repo (e.g. CLI / Windows "Open With"). */
+  standalone?: boolean;
+  /** Allowed parent folder for sibling relative images in standalone mode. */
+  standaloneDir?: string;
+  /** Original absolute path when opened in standalone mode. */
+  absPath?: string;
+  /** Image preview metadata for direct binary image viewing. */
+  isImage?: boolean;
+  mime?: string;
+  dataBase64?: string;
+}
+
+export interface DocAssetEntry {
+  key: string;
+  path: string;
+  loading?: boolean;
+  dataUrl?: string;
+  mime?: string;
+  sizeBytes?: number;
   error?: string;
 }
 
@@ -285,6 +306,14 @@ export interface AppContext {
   diffFile: string | null;
   /** Read-only file preview payload loaded via live companion (null when none). */
   filePreview: FilePreviewState | null;
+  /** Parsed AST/outline of the active rendered Markdown document (null when none). */
+  docParsed: MarkdownDocument | null;
+  /** Pending heading anchor to scroll & focus after opening a Markdown document. */
+  docAnchor: string | null;
+  /** Whether the collapsible Document Outline rail is expanded. */
+  docOutlineOpen: boolean;
+  /** Session cache of resolved local image assets keyed by scope+path. */
+  docAssetCache: Map<string, DocAssetEntry>;
   /** Kilohearts left Git tree sidebar visibility. */
   treeOpen: boolean;
   /** Active category in the Kilohearts tree / browser grid. */
@@ -366,6 +395,10 @@ export const ctx: AppContext = {
   diffTarget: "commit",
   diffFile: null,
   filePreview: null,
+  docParsed: null,
+  docAnchor: null,
+  docOutlineOpen: true,
+  docAssetCache: new Map(),
   treeOpen: true,
   treeCategory: "all",
   favorites: new Set(["merged", "ref:agent/refactor-store", "author:maya"]),

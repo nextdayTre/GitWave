@@ -182,6 +182,57 @@ export function readRepoFileSafe(repoPath, relPath) {
   };
 }
 
+const IMAGE_MIME_BY_EXT = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".bmp": "image/bmp",
+};
+
+/**
+ * Safely read a local image asset inside `repoPath` as base64 for read-only preview.
+ * Refuses any path outside `repoPath`, inside `.git/`, non-image types, or files > 12 MB.
+ */
+export function readRepoAssetSafe(repoPath, relPath) {
+  const root = resolve(repoPath || ".");
+  const cleanRel = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!cleanRel || cleanRel.includes("..") || cleanRel === ".git" || cleanRel.startsWith(".git/")) {
+    throw new Error("invalid or restricted asset path");
+  }
+  const full = resolve(root, cleanRel);
+  const normRoot = root.toLowerCase();
+  const normFull = full.toLowerCase();
+  if (normFull !== normRoot && !normFull.startsWith(normRoot + "\\") && !normFull.startsWith(normRoot + "/")) {
+    throw new Error("asset path escapes repository root");
+  }
+  if (!existsSync(full)) {
+    throw new Error(`image not found: ${cleanRel}`);
+  }
+  const st = statSync(full);
+  if (!st.isFile()) {
+    throw new Error(`not a regular file: ${cleanRel}`);
+  }
+  const extMatch = cleanRel.toLowerCase().match(/\.[a-z0-9]+$/);
+  const mime = extMatch ? IMAGE_MIME_BY_EXT[extMatch[0]] : null;
+  if (!mime) {
+    throw new Error(`unsupported image format: ${cleanRel}`);
+  }
+  if (st.size > 12 * 1024 * 1024) {
+    throw new Error("image exceeds 12 MB preview limit");
+  }
+  const buf = readFileSync(full);
+  return {
+    path: cleanRel,
+    mime,
+    sizeBytes: st.size,
+    dataBase64: buf.toString("base64"),
+  };
+}
+
 function parsePatchByFile(rawDiff) {
   const map = new Map();
   if (!rawDiff) return map;

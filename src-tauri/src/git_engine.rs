@@ -1325,6 +1325,173 @@ pub fn read_repo_file_safe(repo_path: &Path, rel_path: &str) -> Result<Value, St
     }))
 }
 
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i] as u32;
+        let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+pub fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+pub fn read_asset_under_root(root_dir: &Path, rel_path: &str) -> Result<Value, String> {
+    let clean = rel_path
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .trim()
+        .to_string();
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean == ".git"
+        || clean.starts_with(".git/")
+    {
+        return Err("invalid or restricted asset path".to_string());
+    }
+
+    let root = fs::canonicalize(root_dir).map_err(|e| format!("invalid root: {e}"))?;
+    let candidate = root.join(&clean);
+    let full = fs::canonicalize(&candidate).map_err(|_| format!("image not found: {clean}"))?;
+
+    if !full.starts_with(&root) {
+        return Err("asset path escapes allowed root".to_string());
+    }
+    let meta = fs::metadata(&full).map_err(|e| format!("stat failed: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("not a regular file: {clean}"));
+    }
+    let mime = image_mime_for_path(&full)
+        .ok_or_else(|| format!("unsupported image format: {clean}"))?;
+
+    const MAX_ASSET_BYTES: u64 = 12 * 1024 * 1024;
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err("image exceeds 12 MB preview limit".to_string());
+    }
+
+    let buf = fs::read(&full).map_err(|e| format!("read failed: {e}"))?;
+    let data_base64 = encode_base64(&buf);
+    Ok(json!({
+        "path": clean,
+        "mime": mime,
+        "sizeBytes": meta.len(),
+        "dataBase64": data_base64
+    }))
+}
+
+pub fn read_file_under_root(root_dir: &Path, rel_path: &str) -> Result<Value, String> {
+    let clean = rel_path
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .trim()
+        .to_string();
+    if clean.is_empty() || clean.contains("..") {
+        return Err("invalid file path".to_string());
+    }
+    let root = fs::canonicalize(root_dir).map_err(|e| format!("invalid folder: {e}"))?;
+    let candidate = root.join(&clean);
+    let full = fs::canonicalize(&candidate).map_err(|_| format!("file not found: {clean}"))?;
+    if !full.starts_with(&root) {
+        return Err("path escapes document folder".to_string());
+    }
+    if let Some(mime) = image_mime_for_path(&full) {
+        let meta = fs::metadata(&full).map_err(|e| format!("stat failed: {e}"))?;
+        if meta.len() > 12 * 1024 * 1024 {
+            return Err("image exceeds 12 MB preview limit".to_string());
+        }
+        let buf = fs::read(&full).map_err(|e| format!("read failed: {e}"))?;
+        return Ok(json!({
+            "path": clean,
+            "absPath": normalize_path_str(&full),
+            "sizeBytes": meta.len(),
+            "lineCount": 0,
+            "binary": true,
+            "isImage": true,
+            "mime": mime,
+            "dataBase64": encode_base64(&buf),
+            "truncated": false,
+            "content": ""
+        }));
+    }
+    let mut res = read_repo_file_safe(&root, &clean)?;
+    res["absPath"] = json!(normalize_path_str(&full));
+    Ok(res)
+}
+
+#[derive(Clone, Debug)]
+pub enum StartupTarget {
+    RepoFile {
+        repo_path: PathBuf,
+        rel_path: String,
+    },
+    StandaloneFile {
+        dir_path: PathBuf,
+        file_name: String,
+        abs_path: PathBuf,
+    },
+}
+
+pub fn resolve_startup_file(arg: &Path) -> Option<StartupTarget> {
+    let full = fs::canonicalize(arg).ok()?;
+    let meta = fs::metadata(&full).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let parent = full.parent()?;
+    let mut cur = Some(parent);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            if let Ok(rel) = full.strip_prefix(dir) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() && !rel_str.starts_with(".git/") {
+                    return Some(StartupTarget::RepoFile {
+                        repo_path: dir.to_path_buf(),
+                        rel_path: rel_str,
+                    });
+                }
+            }
+            break;
+        }
+        cur = dir.parent();
+    }
+
+    let file_name = full.file_name()?.to_string_lossy().to_string();
+    Some(StartupTarget::StandaloneFile {
+        dir_path: parent.to_path_buf(),
+        file_name,
+        abs_path: full,
+    })
+}
+
 fn run_gh(cwd: &Path, args: &[&str]) -> Result<String, (bool, String)> {
     let mut cmd = Command::new("gh");
     cmd.args(args)

@@ -15,6 +15,8 @@ struct DesktopState {
     root_path: Mutex<PathBuf>,
     cache: Mutex<HashMap<String, (String, Value)>>,
     servers: server_runner::ServerManager,
+    startup_target: Mutex<Option<git_engine::StartupTarget>>,
+    standalone_dir: Mutex<Option<PathBuf>>,
 }
 
 #[tauri::command]
@@ -71,6 +73,38 @@ fn load_repo_snapshot(
 #[tauri::command]
 fn read_repo_file(repo_path: String, rel_path: String) -> Result<Value, String> {
     git_engine::read_repo_file_safe(&PathBuf::from(repo_path), &rel_path)
+}
+
+#[tauri::command]
+fn read_repo_asset(repo_path: String, rel_path: String) -> Result<Value, String> {
+    git_engine::read_asset_under_root(&PathBuf::from(repo_path), &rel_path)
+}
+
+#[tauri::command]
+fn read_standalone_file(rel_path: String, state: State<'_, DesktopState>) -> Result<Value, String> {
+    let dir = state
+        .standalone_dir
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "no standalone document folder active".to_string())?;
+    let mut val = git_engine::read_file_under_root(&dir, &rel_path)?;
+    val["standalone"] = json!(true);
+    val["standaloneDir"] = json!(git_engine::normalize_path_str(&dir));
+    Ok(val)
+}
+
+#[tauri::command]
+fn read_standalone_asset(rel_path: String, state: State<'_, DesktopState>) -> Result<Value, String> {
+    let dir = state
+        .standalone_dir
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "no standalone document folder active".to_string())?;
+    let mut val = git_engine::read_asset_under_root(&dir, &rel_path)?;
+    val["standaloneDir"] = json!(git_engine::normalize_path_str(&dir));
+    Ok(val)
 }
 
 #[tauri::command]
@@ -267,46 +301,109 @@ fn bootstrap_workspace(state: State<'_, DesktopState>) -> Result<Value, String> 
         .lock()
         .map(|g| g.clone())
         .unwrap_or_else(|_| git_engine::default_workspace_root());
+    let startup = state.startup_target.lock().ok().and_then(|mut g| g.take());
     let repos = git_engine::discover_repos(&root);
 
-    // Prefer GitWave itself if inside the workspace, else first non-empty repo
-    let chosen = repos
-        .iter()
-        .find(|r| {
-            r["repoName"].as_str().map(|n| n.eq_ignore_ascii_case("GitWave")).unwrap_or(false)
-                && !r["unborn"].as_bool().unwrap_or(false)
-        })
-        .or_else(|| repos.iter().find(|r| !r["unborn"].as_bool().unwrap_or(false)));
+    let preferred_repo = match &startup {
+        Some(git_engine::StartupTarget::RepoFile { repo_path, .. }) => {
+            Some(git_engine::normalize_path_str(repo_path))
+        }
+        _ => None,
+    };
 
-    let (active_repo, snapshot) = if let Some(entry) = chosen {
-        if let Some(rp) = entry["repoPath"].as_str() {
-            match load_repo_snapshot(rp.to_string(), Some(false), state) {
-                Ok(snap) => (Some(rp.to_string()), Some(snap)),
-                Err(_) => (None, None),
-            }
-        } else {
-            (None, None)
+    // Prefer the CLI-launched file's repo, then GitWave itself, else first non-empty repo
+    let chosen_path: Option<String> = preferred_repo.or_else(|| {
+        repos
+            .iter()
+            .find(|r| {
+                r["repoName"]
+                    .as_str()
+                    .map(|n| n.eq_ignore_ascii_case("GitWave"))
+                    .unwrap_or(false)
+                    && !r["unborn"].as_bool().unwrap_or(false)
+            })
+            .or_else(|| repos.iter().find(|r| !r["unborn"].as_bool().unwrap_or(false)))
+            .and_then(|r| r["repoPath"].as_str().map(|s| s.to_string()))
+    });
+
+    let (active_repo, snapshot) = if let Some(rp) = chosen_path {
+        match load_repo_snapshot(rp.clone(), Some(false), state) {
+            Ok(snap) => (Some(rp), Some(snap)),
+            Err(_) => (None, None),
         }
     } else {
         (None, None)
+    };
+
+    let startup_file = match startup {
+        Some(git_engine::StartupTarget::RepoFile { rel_path, .. }) => json!({
+            "mode": "repo",
+            "path": rel_path
+        }),
+        Some(git_engine::StartupTarget::StandaloneFile {
+            dir_path,
+            file_name,
+            abs_path,
+        }) => {
+            let preloaded = git_engine::read_file_under_root(&dir_path, &file_name)
+                .ok()
+                .map(|mut f| {
+                    f["standalone"] = json!(true);
+                    f["standaloneDir"] = json!(git_engine::normalize_path_str(&dir_path));
+                    f
+                });
+            json!({
+                "mode": "standalone",
+                "path": file_name,
+                "absPath": git_engine::normalize_path_str(&abs_path),
+                "standaloneDir": git_engine::normalize_path_str(&dir_path),
+                "file": preloaded
+            })
+        }
+        None => Value::Null,
     };
 
     Ok(json!({
         "rootPath": git_engine::normalize_path_str(&root),
         "activeRepo": active_repo,
         "repos": repos,
-        "snapshot": snapshot
+        "snapshot": snapshot,
+        "startupFile": startup_file
     }))
 }
 
 fn main() {
-    let initial_root = git_engine::default_workspace_root();
+    let startup_target = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .find(|p| {
+            let s = p.to_string_lossy();
+            !s.starts_with('-') && p.is_file()
+        })
+        .and_then(|p| git_engine::resolve_startup_file(&p));
+
+    let standalone_dir = match &startup_target {
+        Some(git_engine::StartupTarget::StandaloneFile { dir_path, .. }) => Some(dir_path.clone()),
+        _ => None,
+    };
+
+    let initial_root = match &startup_target {
+        Some(git_engine::StartupTarget::RepoFile { repo_path, .. }) => repo_path
+            .parent()
+            .filter(|p| p.exists())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| repo_path.clone()),
+        _ => git_engine::default_workspace_root(),
+    };
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(DesktopState {
             root_path: Mutex::new(initial_root),
             cache: Mutex::new(HashMap::new()),
             servers: server_runner::ServerManager::new(),
+            startup_target: Mutex::new(startup_target),
+            standalone_dir: Mutex::new(standalone_dir),
         })
         .setup(|app| {
             agent_bridge::spawn_agent_bridge(app.handle().clone());
@@ -317,6 +414,9 @@ fn main() {
             discover_repos,
             load_repo_snapshot,
             read_repo_file,
+            read_repo_asset,
+            read_standalone_file,
+            read_standalone_asset,
             pick_workspace_folder,
             git_sync_action,
             get_pages_status,

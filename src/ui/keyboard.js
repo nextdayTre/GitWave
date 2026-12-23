@@ -18,7 +18,8 @@ import {
 import { closeAudioMenu } from "./audio-ui.js";
 import { closeHelp, toggleHelp } from "./help.js";
 import { closeTray, toggleTray } from "./tray.js";
-import { closeDiffView, stepDiffFile } from "./diff.js";
+import { closeDiffView, stepDiffFile, toggleDocOutline, toggleFileViewMode } from "./diff.js";
+import { closeLightbox, isLightboxOpen } from "./doc-viewer.js";
 import { toggleAgentPod } from "./agent-pod.js";
 import { announce } from "./status.ts";
 import { nextTourStep, prevTourStep, stopTour, toggleTourPlay } from "./tour.js";
@@ -63,6 +64,10 @@ export function initKeyboard() {
   window.addEventListener("keydown", (event) => {
     if (!ctx.model || !ctx.view) return;
     if (event.key === "Escape") {
+      if (isLightboxOpen()) {
+        closeLightbox();
+        return;
+      }
       if (ctx.tour?.active) {
         stopTour();
         return;
@@ -146,6 +151,18 @@ export function initKeyboard() {
       event.preventDefault();
       stepDiffFile(1);
       return;
+    }
+    if ((event.key === "v" || event.key === "V") && ctx.diffOpen && ctx.diffTarget === "file") {
+      if (toggleFileViewMode()) {
+        event.preventDefault();
+        return;
+      }
+    }
+    if ((event.key === "o" || event.key === "O") && ctx.diffOpen && ctx.diffTarget === "file") {
+      if (toggleDocOutline()) {
+        event.preventDefault();
+        return;
+      }
     }
     if (event.key === "p" || event.key === "P") {
       toggleTray();

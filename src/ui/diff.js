@@ -19,11 +19,44 @@ import { searchCommits } from "../core/search.ts";
 import { focusCommitView, focusSlot, pinModule } from "../core/view.ts";
 import { clear, el, shortSha } from "./dom.js";
 import { playDiffStepCue } from "../audio/engine.js";
-import { renderMarkdownDom } from "./markdown.js";
+import {
+  closeLightbox,
+  isImagePath,
+  renderDocumentSurface,
+  renderImageFileSurface,
+} from "./doc-viewer.js";
 import { announce, copyText } from "./status.ts";
 
 /** File viewer display mode: "rendered" (Markdown/HTML preview) or "raw" (line-numbered source). */
 let fileViewMode = "rendered";
+
+export function getFileViewMode() {
+  return fileViewMode;
+}
+
+export function setFileViewMode(mode) {
+  if (mode !== "rendered" && mode !== "raw") return;
+  if (fileViewMode === mode) return;
+  fileViewMode = mode;
+  renderDiffView();
+  announce(mode === "rendered" ? "Rendered document preview" : "Raw source view");
+}
+
+export function toggleFileViewMode() {
+  if (!ctx.diffOpen || ctx.diffTarget !== "file" || !ctx.diffFile) return false;
+  if (!/\.(md|markdown|mdx|html|htm)$/i.test(ctx.diffFile)) return false;
+  setFileViewMode(fileViewMode === "rendered" ? "raw" : "rendered");
+  return true;
+}
+
+export function toggleDocOutline() {
+  if (!ctx.diffOpen || ctx.diffTarget !== "file" || !ctx.diffFile) return false;
+  if (!/\.(md|markdown|mdx)$/i.test(ctx.diffFile)) return false;
+  ctx.docOutlineOpen = !ctx.docOutlineOpen;
+  renderDiffView();
+  announce(ctx.docOutlineOpen ? "Document outline shown" : "Document outline hidden");
+  return true;
+}
 
 export function openDiffView(slotOrCommit = null) {
   if (!ctx.view || !ctx.model) return;
@@ -52,18 +85,55 @@ export function openWorkingTreeDiff(filePath = null) {
   requestRender();
 }
 
-export function openFileView(pathOrFolder) {
+export function openFileView(pathOrFolder, opts = {}) {
   if (!ctx.view || !ctx.model) return;
   const clean = String(pathOrFolder || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
   if (!clean) return;
+  closeLightbox();
   ctx.diffOpen = true;
   ctx.diffTarget = "file";
   ctx.diffFile = clean;
-  fileViewMode = /\.(md|markdown|mdx|html|htm)$/i.test(clean) ? "rendered" : "raw";
+  ctx.docAnchor = typeof opts.anchor === "string" && opts.anchor ? opts.anchor : null;
+  ctx.docParsed = null;
+
+  const isDocLike = /\.(md|markdown|mdx|html|htm)$/i.test(clean);
+  if (opts.viewMode === "raw" || opts.viewMode === "rendered") {
+    fileViewMode = opts.viewMode;
+  } else {
+    fileViewMode = isDocLike ? "rendered" : "raw";
+  }
+
   const isFolder = clean.endsWith("/");
+  if (opts.standalone && opts.preloaded) {
+    ctx.filePreview = { ...opts.preloaded, loading: false };
+    requestRender();
+    return;
+  }
+  if (!isFolder && isImagePath(clean)) {
+    ctx.filePreview = {
+      path: clean,
+      loading: false,
+      binary: true,
+      isImage: true,
+      standalone: Boolean(opts.standalone),
+      standaloneDir: opts.standaloneDir,
+      absPath: opts.absPath,
+    };
+    requestRender();
+    return;
+  }
   if (!isFolder && ctx.onLiveAction) {
-    ctx.filePreview = { path: clean, loading: true };
-    ctx.onLiveAction({ method: "readFile", params: { path: clean } });
+    ctx.filePreview = {
+      path: clean,
+      loading: true,
+      standalone: Boolean(opts.standalone),
+      standaloneDir: opts.standaloneDir,
+      absPath: opts.absPath,
+    };
+    ctx.onLiveAction({
+      method: opts.standalone ? "readStandaloneFile" : "readFile",
+      params: { path: clean, absPath: opts.absPath, standaloneDir: opts.standaloneDir },
+    });
   } else {
     ctx.filePreview = null;
   }
@@ -72,10 +142,13 @@ export function openFileView(pathOrFolder) {
 
 export function closeDiffView() {
   if (!ctx.diffOpen) return;
+  closeLightbox();
   ctx.diffOpen = false;
   ctx.diffTarget = "commit";
   ctx.diffFile = null;
   ctx.filePreview = null;
+  ctx.docParsed = null;
+  ctx.docAnchor = null;
   requestRender();
 }
 
@@ -528,22 +601,44 @@ function renderFilePreviewView(host) {
   const actions = el("div", "diff-actions");
   const isMarkdown = !isFolder && /\.(md|markdown|mdx)$/i.test(target);
   const isHtml = !isFolder && /\.(html|htm)$/i.test(target);
+  const isImageFile = !isFolder && isImagePath(target);
+  const isStandalone = Boolean(ctx.filePreview?.standalone);
+
   if (isMarkdown || isHtml) {
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "op op-xs";
-    toggleBtn.textContent =
-      fileViewMode === "rendered"
-        ? "raw source"
-        : isHtml
-          ? "live preview"
-          : "rendered doc";
-    toggleBtn.title = "Switch between formatted preview and raw line-numbered source";
-    toggleBtn.addEventListener("click", () => {
-      fileViewMode = fileViewMode === "rendered" ? "raw" : "rendered";
-      renderDiffView();
-    });
-    actions.appendChild(toggleBtn);
+    const seg = el("div", "doc-mode-seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Document display mode");
+
+    const previewBtn = document.createElement("button");
+    previewBtn.type = "button";
+    previewBtn.className = fileViewMode === "rendered" ? "doc-mode-btn is-active" : "doc-mode-btn";
+    previewBtn.textContent = isHtml ? "Live Preview" : "Preview";
+    previewBtn.setAttribute("aria-pressed", String(fileViewMode === "rendered"));
+    previewBtn.title = "Formatted rendered view (V)";
+    previewBtn.addEventListener("click", () => setFileViewMode("rendered"));
+
+    const rawBtn = document.createElement("button");
+    rawBtn.type = "button";
+    rawBtn.className = fileViewMode === "raw" ? "doc-mode-btn is-active" : "doc-mode-btn";
+    rawBtn.textContent = "Raw";
+    rawBtn.setAttribute("aria-pressed", String(fileViewMode === "raw"));
+    rawBtn.title = "Raw line-numbered source (V)";
+    rawBtn.addEventListener("click", () => setFileViewMode("raw"));
+
+    seg.appendChild(previewBtn);
+    seg.appendChild(rawBtn);
+    actions.appendChild(seg);
+  }
+
+  if (isMarkdown && fileViewMode === "rendered") {
+    const outBtn = document.createElement("button");
+    outBtn.type = "button";
+    outBtn.className = ctx.docOutlineOpen ? "op op-xs is-on" : "op op-xs";
+    outBtn.textContent = "outline";
+    outBtn.setAttribute("aria-pressed", String(ctx.docOutlineOpen));
+    outBtn.title = "Toggle document outline and figure jump list (O)";
+    outBtn.addEventListener("click", () => toggleDocOutline());
+    actions.appendChild(outBtn);
   }
 
   const dirtyEntry = !isFolder ? dirtyByPath.get(target) : null;
@@ -680,16 +775,23 @@ function renderFilePreviewView(host) {
   cHead.appendChild(titleRow);
 
   const metaRow = el("div", "diff-meta-row");
-  metaRow.appendChild(el("span", "diff-ref-pill", ctx.doc?.repo.name ?? "repo"));
-  if (ctx.liveSync?.headRef) {
-    metaRow.appendChild(el("span", "diff-ref-pill", ctx.liveSync.headRef));
-  }
-  if (dirtyEntry) {
-    metaRow.appendChild(el("span", "diff-pr-pill is-open", `burn tray: ${dirtyEntry.state}`));
+  if (isStandalone) {
+    metaRow.appendChild(el("span", "diff-ref-pill", "standalone file"));
+    if (ctx.filePreview?.absPath) {
+      metaRow.appendChild(el("span", "diff-time", ctx.filePreview.absPath));
+    }
   } else {
-    metaRow.appendChild(el("span", "diff-pr-pill", "read-only preview"));
+    metaRow.appendChild(el("span", "diff-ref-pill", ctx.doc?.repo.name ?? "repo"));
+    if (ctx.liveSync?.headRef) {
+      metaRow.appendChild(el("span", "diff-ref-pill", ctx.liveSync.headRef));
+    }
+    if (dirtyEntry) {
+      metaRow.appendChild(el("span", "diff-pr-pill is-open", `burn tray: ${dirtyEntry.state}`));
+    } else {
+      metaRow.appendChild(el("span", "diff-pr-pill", "read-only preview"));
+    }
   }
-  if (!isFolder && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.error) {
+  if (!isFolder && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.error && !isImageFile) {
     metaRow.appendChild(
       el(
         "span",
@@ -723,6 +825,17 @@ function renderFilePreviewView(host) {
     } else {
       contentArea.appendChild(grid);
     }
+  } else if (isImageFile) {
+    const preloadedDataUrl =
+      ctx.filePreview?.dataBase64 && ctx.filePreview?.mime
+        ? `data:${ctx.filePreview.mime};base64,${ctx.filePreview.dataBase64}`
+        : "";
+    contentArea.appendChild(
+      renderImageFileSurface(target, {
+        standaloneDir: ctx.filePreview?.standaloneDir || "",
+        preloadedDataUrl,
+      })
+    );
   } else {
     const fp = ctx.filePreview;
     if (fp && fp.loading) {
@@ -746,7 +859,27 @@ function renderFilePreviewView(host) {
     } else if (fp && typeof fp.content === "string") {
       if (isMarkdown && fileViewMode === "rendered") {
         const block = el("section", "diff-file-block md-surface");
-        block.appendChild(renderMarkdownDom(fp.content));
+        block.appendChild(
+          renderDocumentSurface(fp.content, {
+            basePath: target,
+            standaloneDir: fp.standalone ? fp.standaloneDir || "" : "",
+            onOpenFile: (relPath, linkOpts = {}) => {
+              if (fp.standalone && fp.standaloneDir) {
+                openFileView(relPath, {
+                  anchor: linkOpts.anchor || null,
+                  standalone: true,
+                  standaloneDir: fp.standaloneDir,
+                });
+              } else {
+                openFileView(relPath, { anchor: linkOpts.anchor || null });
+              }
+            },
+            onOpenExternal:
+              ctx.onLiveAction && typeof window !== "undefined" && "__TAURI__" in window
+                ? (url) => ctx.onLiveAction?.({ method: "openExternal", params: { url } })
+                : null,
+          })
+        );
         contentArea.appendChild(block);
       } else if (isHtml && fileViewMode === "rendered") {
         const block = el("section", "diff-file-block html-preview-block");
