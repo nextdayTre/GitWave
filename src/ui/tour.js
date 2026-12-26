@@ -138,7 +138,7 @@ export function stopTour(opts = {}) {
   const agentSnapshot = restoreSnapshot?.agent ?? null;
   restoreSnapshot = null;
   if (agentSnapshot) {
-    setAgent(agentSnapshot);
+    ctx.agent = agentSnapshot;
   } else {
     setAgent({
       activity: "idle",

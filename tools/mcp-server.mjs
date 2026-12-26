@@ -25,6 +25,7 @@ import {
   tensionReportTool,
 } from "../src/core/tools.ts";
 import { AGENT_ACTIVITIES, AGENT_FORMULAS } from "../src/core/agent.ts";
+import { profileId } from "../src/core/profiles.ts";
 import { GESTURE_IDS } from "../src/core/gesture.ts";
 import {
   discoverLocalRepos,
@@ -55,8 +56,10 @@ async function sendLiveCommand(method, params = {}) {
   }
 }
 
+let activeAgentId = profileId(process.env.GITWAVE_AGENT_ID);
 async function pulseAgent(activity, task, repo = "") {
   await sendLiveCommand("setAgent", {
+    ...(activeAgentId ? { id: activeAgentId } : {}),
     visible: true,
     activity,
     task,
@@ -218,10 +221,11 @@ const TOOLS = [
   {
     name: "gitwave_set_agent_oscillator",
     description:
-      "Configure and animate the detached Floating Agent Oscillator ('Agent Synth Avatar') floating above the GitWave GUI. Pick a creative color, waveform formula, harmonic parameters, and live task modulation animation.",
+      "Claim your own GitWave oscillator by stable id when connecting. Use distinct ids for subagents. Send only your id to recall your local signature, or customize color, formula and parameters. Activity is temporary and does not credit commits.",
     inputSchema: {
       type: "object",
       properties: {
+        id: { type: "string", maxLength: 32, description: "Stable collaborator id, e.g. astra, antigravity or astra-review." },
         name: { type: "string", description: "Display name on the floating oscillator pod." },
         role: { type: "string", description: "Short role tag." },
         color: {
@@ -398,8 +402,10 @@ async function handleToolCall(name, args = {}) {
     }
 
     case "gitwave_set_agent_oscillator": {
+      activeAgentId = profileId(args.id) || profileId(args.name) || activeAgentId;
       const patch = {
         ...args,
+        ...(activeAgentId ? { id: activeAgentId } : {}),
         visible: typeof args.visible === "boolean" ? args.visible : true,
       };
       const res = await sendLiveCommand("setAgent", patch);

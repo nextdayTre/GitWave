@@ -9,6 +9,7 @@ import {
   ctx,
   getState,
   installDocument,
+  oscillators,
   loadDemoDocument,
   recompute,
   registerAudioHooks,
@@ -27,6 +28,8 @@ import { initAudioUi } from "./ui/audio-ui.js";
 import { installBridge } from "./bridge.ts";
 import { initDesktopBridge, isDesktopRuntime } from "./desktop.ts";
 import { normalizeGestureId } from "./core/gesture.ts";
+import { normalizeAgentPatch } from "./core/agent.ts";
+import { profileId, recallAgent } from "./core/profiles.ts";
 import { buildModel } from "./core/model.ts";
 import { decodeView, readFragment, shareFragment } from "./core/share.ts";
 import {
@@ -174,7 +177,18 @@ window.addEventListener("unhandledrejection", () => {
   ctx.errors += 1;
 });
 
+function previewSignature(decoded) {
+  // A link may come from anyone. Never use its name as authority to edit a saved profile.
+  const same = signatureFragment(ctx.agent, resolveAgentColor()) ===
+    signatureFragment(decoded, decoded.customColor);
+  if (!same) ctx.agent = { ...decoded, id: "", liveConnected: ctx.agent.liveConnected };
+  ctx.agent = { ...ctx.agent, visible: true, repo: ctx.doc.repo.name };
+}
+
 function boot() {
+  let storage = null;
+  try { if (!fresh) storage = globalThis.localStorage; } catch { /* memory only */ }
+  ctx.agent = oscillators.restore(storage);
   const doc = loadDemoDocument();
   const model = buildModel(doc);
   let view = defaultView(model);
@@ -251,8 +265,12 @@ function boot() {
     bootMatch = focused.index;
   }
   if (staticMode) ctx.morph = 4.2 + phaseParam;
-  if (params.has("agent")) {
-    setAgent({
+  if (params.has("agent") || params.has("agentId")) {
+    const id = profileId(params.get("agentId"));
+    const profile = oscillators.profiles.get(id);
+    if (profile) ctx.agent = recallAgent(ctx.agent, profile);
+    const preview = params.has("agentName") || params.has("agentFormula") || params.has("agentColor");
+    ctx.agent = normalizeAgentPatch(ctx.agent, {
       visible: params.get("agent") !== "0",
       name: params.get("agentName") || undefined,
       formula: params.get("agentFormula") || undefined,
@@ -261,6 +279,7 @@ function boot() {
       task: params.get("agentTask") || undefined,
       repo: doc.repo.name,
     });
+    if (preview) ctx.agent.id = "";
   } else {
     ctx.agent = { ...ctx.agent, repo: doc.repo.name };
   }
@@ -270,7 +289,7 @@ function boot() {
   if (signature) {
     const decoded = decodeSignature(signature);
     if (decoded) {
-      setAgent({ ...decoded, visible: true, repo: doc.repo.name });
+      previewSignature(decoded);
       announce("agent signature applied");
     } else {
       announce("that agent signature could not be read");
@@ -657,11 +676,8 @@ try {
     if (!signature) return;
     const decodedAgent = decodeSignature(signature);
     if (decodedAgent) {
-      setAgent({
-        ...decodedAgent,
-        visible: true,
-        repo: ctx.doc ? ctx.doc.repo.name : decodedAgent.repo,
-      });
+      previewSignature(decodedAgent);
+      renderAll();
       announce("agent signature applied");
     } else {
       announce("that agent signature could not be read");

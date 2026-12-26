@@ -71,6 +71,42 @@ for attention, and where did *this* person or change touch the year?**
 Everything is **read-only**. `copy show`, `copy log` and `copy link` put text on the
 clipboard; nothing is executed and there is no network call.
 
+## Collaborator oscillators
+
+Open **agent → ⚙** to recall **Astra** (cyan FM Glass), **Antigravity** (violet
+Lissajous), or create a profile with **+ new**. The name can change independently
+of the ID. The pod docks below Sources. Drag its header to float it and
+double-click the header to return. Press `A` to hide or show it.
+
+[See Astra and Antigravity credited together on a sample Orbit Notes commit](docs/screenshots/agent-credits.png).
+
+Give each collaborator, including a subagent, a stable ID of up to 32 characters.
+Use the same ID on return. Sending only the ID recalls the saved tuning.
+
+```powershell
+node tools/gitwave-cli.mjs agent --id astra
+node tools/gitwave-cli.mjs agent --id astra-review --name "Review" --formula interference --color id1
+```
+
+The in-page bridge offers `window.gitwave.listAgentProfiles()` and
+`window.gitwave.setAgent({id: "astra", visible: true})`. The MCP tool
+`gitwave_set_agent_oscillator` accepts the same ID and tuning. Each stdio server
+remembers its selected ID for activity updates. Separate clients can also set
+`GITWAVE_AGENT_ID` per process. One pod shows the current collaborator at a time.
+
+In a commit's **diff**, choose **+ Credit** to save a local copy of the current
+signature for that repository and SHA. Switch profiles to credit another
+collaborator. **− Remove** reverses a local credit. The strip and diff show
+the credits, and the rack and stage draw miniature signatures along the active
+slice. The stage names the signatures at the selected slot. A snapshot's explicit
+`agent.model` can also resolve to a matching profile ID. Connecting an agent
+alone never attributes work or changes Git authorship, churn or search results.
+
+Profiles and credits use local storage in this app or browser. Blocked storage
+and `?fresh` use session memory. Activity and task text are temporary. Shared
+links carry one signature as a preview, with **save as** to keep a separate
+copy. They do not include your profile collection or commit credits.
+
 ## Stage gestures
 
 The stage can also show what just *happened*. A Git verb is played on the 3D wavetable as a

@@ -13,7 +13,8 @@
  * Pure 2D canvas, cached wavetable synthesis, zero libraries, zero hex literals.
  */
 
-import { ctx, currentGesturePose, getOscParams, setView } from "../app.ts";
+import { ctx, currentGesturePose, getOscParams, oscillators, setView, signatureColor } from "../app.ts";
+import { defaultAgentConfig, evaluateAgentSlice } from "../core/agent.ts";
 import { slotAtX, slotGeometry, slotX } from "../core/geometry.ts";
 import { mergeMarkers } from "../core/refs.ts";
 import {
@@ -40,6 +41,61 @@ import { shortSha } from "../ui/dom.js";
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const SWEEP_RATE = 0.085;
 const BREATH_RATE = 1.15;
+
+// Cache only attributed commits. Filtering and slot assignment follow each moving read head.
+let traceDoc = null;
+let traceRevision = -1;
+let traces = [];
+function drawSignatures(g, x, y, samples, win, shas, large, marker) {
+  if (!win || !ctx.doc) return;
+  if (traceDoc !== ctx.doc || traceRevision !== oscillators.revision) {
+    traceDoc = ctx.doc;
+    traceRevision = oscillators.revision;
+    traces = [];
+    for (const c of ctx.doc.commits) {
+      for (const profile of oscillators.forCommit(c)) {
+        traces.push({
+          sha: c.sha, time: ctx.model.commitTimeBySha.get(c.sha), profile,
+          wave: evaluateAgentSlice({ ...defaultAgentConfig(), ...profile }, 0.4, 0, 36),
+        });
+      }
+    }
+  }
+  if (!traces.length) return;
+  const seen = new Map();
+  for (const { sha, time, profile, wave } of traces) {
+    if (time < win.startMs || time > win.endMs || (shas && !shas.has(sha))) continue;
+    const k = slotIndexForTime(win, time);
+    const ids = seen.get(k) ?? new Set();
+    if (ids.has(profile.id)) continue;
+    const s = Math.round(k / (SLOT_COUNT - 1) * (samples - 1));
+    const selected = marker === k;
+    const width = large ? 32 : 20;
+    const height = large ? 8 : 5;
+    const top = y[s] + (selected ? 13 : 1) + (ids.size + 1) * (height * 2 + 1);
+    ids.add(profile.id);
+    seen.set(k, ids);
+    const color = signatureColor(profile);
+    g.beginPath();
+    g.moveTo(x[s] - width / 2, top);
+    for (let i = 1; i < wave.length; i++) {
+      g.lineTo(x[s] + width * (i / (wave.length - 1) - 0.5), top - wave[i] * height);
+    }
+    g.strokeStyle = rgba(ctx.palette.bg, 0.8);
+    g.lineWidth = large ? 4 : 3;
+    g.stroke();
+    g.strokeStyle = color;
+    g.lineWidth = large ? 1.65 : 1.25;
+    g.stroke();
+    if (selected && large) {
+      g.font = `10px ${MONO}`;
+      g.textBaseline = "middle";
+      g.textAlign = "left";
+      g.fillStyle = color;
+      g.fillText(profile.name, x[s] + width / 2 + 5, top, 94);
+    }
+  }
+}
 
 /** Gesture tones are semantic tokens, never new hues. */
 function gestureToneColor(P, tone) {
@@ -818,6 +874,9 @@ function paintWavetable3D(g, table, proj, P, opts) {
   if (showPlayhead && !playheadDrawn) {
     drawPlayheadSlice();
   }
+  if (showPlayhead) {
+    drawSignatures(g, activeX, activeY, S, opts.creditWindow, opts.creditShas, isStage, opts.markerSlot);
+  }
 
   g.restore();
   return { activeZ };
@@ -951,6 +1010,8 @@ export function drawDepth(forceScope = false) {
     backColor: P.depth,
     playheadColor: P.open,
     markerColor: beaconColor,
+    creditWindow: ctx.window,
+    creditShas: shas,
     playheadPos: playheadZ,
     showPlayhead: true,
     breathPhase,
@@ -1582,11 +1643,13 @@ export function drawModuleSurface(canvas, module, index = 0, opts = {}) {
   let markerSlot = -1;
   let markerLabel = "";
   let markerOwned = true;
+  let creditWindow = null;
   if (!isBrowser && ctx.window) {
     const oscEndMs = ctx.rackSync
       ? ctx.window.endMs
       : endMsAtWtPos(model, ctx.view.span, wtPos);
     const oscWin = windowFor(model, isoOf(oscEndMs), ctx.view.span);
+    creditWindow = oscWin;
     if (ctx.hoverSlot >= 0 && ctx.rackSync && ctx.slots[ctx.hoverSlot]) {
       const hSlot = ctx.slots[ctx.hoverSlot];
       markerSlot = ctx.hoverSlot;
@@ -1613,6 +1676,8 @@ export function drawModuleSurface(canvas, module, index = 0, opts = {}) {
     showPlayhead: !isBrowser || hovered,
     breathPhase: morph * BREATH_RATE + phase,
     breathAmp: hovered ? 0.032 : 0.014,
+    creditWindow,
+    creditShas: shas,
     mode,
     markerSlot,
     markerLabel,

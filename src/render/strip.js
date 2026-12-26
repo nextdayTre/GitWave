@@ -6,7 +6,7 @@
  * commit count (or the short sha when a slot holds one commit).
  */
 
-import { ctx, setView } from "../app.ts";
+import { ctx, oscillators, setView, signatureColor } from "../app.ts";
 import { SLOT_COUNT, dateMedium, dateShort } from "../core/samples.ts";
 import { slotAtX, slotGeometry, slotX } from "../core/geometry.ts";
 import { focusSlot } from "../core/view.ts";
@@ -112,23 +112,35 @@ export function renderStrip() {
     const rec = cells[k];
     const xStr = slotX(k, geom).toFixed(3);
     const isFocus = k === focusK;
-    const hasAgent = slot.agentCount > 0;
+    const profiles = new Map();
+    for (const commit of slot.commits) {
+      for (const p of oscillators.forCommit(commit)) profiles.set(p.id, p);
+    }
+    const signatures = [...profiles.values()];
+    const names = signatures.map(p => p.name).join(", ");
+    const colors = signatures.map(signatureColor);
+    const hasAgent = slot.agentCount > 0 || profiles.size > 0;
     const sha6 = slot.count === 1 && slot.newest ? shortSha(slot.newest.sha, 6) : "";
     const cellKey = `${xStr}|${slot.startMs}|${slot.count}|${slot.churn}|${slot.level}|${slot.agentCount}|${agentLens ? 1 : 0}|${isFocus ? 1 : 0}|${sha6}`;
-    if (rec.lastKey === cellKey) continue;
-    rec.lastKey = cellKey;
+    const key = cellKey + JSON.stringify([names, colors]);
+    if (rec.lastKey === key) continue;
+    rec.lastKey = key;
 
     const { cell, dateEl, meter, ticks, countEl } = rec;
     cell.dataset.x = xStr;
     cell.disabled = slot.count === 0;
     cell.classList.toggle("is-agent", hasAgent);
+    for (let i = 0; i < ticks.length; i++) {
+      ticks[i].style.background = colors.length ? colors[i % colors.length] : "";
+    }
     cell.classList.toggle("is-agent-lens", agentLens && hasAgent);
     cell.classList.toggle("is-focus", isFocus);
 
     const label =
       `slot ${k + 1} of ${SLOT_COUNT}, ${dateMedium(slot.startMs)}, ` +
       `${slot.count} commit${slot.count === 1 ? "" : "s"}, churn ${slot.churn}, level ${slot.level}` +
-      (slot.agentCount ? `, ${slot.agentCount} agent commit${slot.agentCount === 1 ? "" : "s"}` : "");
+      (slot.agentCount ? `, ${slot.agentCount} agent commit${slot.agentCount === 1 ? "" : "s"}` : "") +
+      (names ? `, oscillators: ${names}` : "");
     cell.setAttribute("aria-label", label);
     cell.title = slot.count > 0 ? `${label} — click for 3D beacon · double-click for diff` : label;
 

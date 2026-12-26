@@ -8,7 +8,7 @@
  * commands to the clipboard.
  */
 
-import { ctx, requestRender, setView } from "../app.ts";
+import { ctx, oscillators, requestRender, setView, signatureColor } from "../app.ts";
 import {
   SLOT_COUNT,
   dateMedium,
@@ -1098,6 +1098,11 @@ export function renderDiffView() {
         `${item.author.name}${item.author.kind === "agent" ? " ◈" : ""} · ${item.files}f`
       )
     );
+    for (const profile of oscillators.forCommit(item)) {
+      const mark = el("span", "diff-agent-badge", `◈ ${profile.name}`);
+      mark.style.setProperty("--agent", signatureColor(profile));
+      row.appendChild(mark);
+    }
     row.addEventListener("click", () => selectCommit(item));
     cList.appendChild(row);
   }
@@ -1201,6 +1206,27 @@ export function renderDiffView() {
       commit.agent ? `◈ ${commit.agent.runtime} / ${commit.agent.model}` : "◈ agent"
     );
     metaRow.appendChild(badge);
+  }
+  const local = oscillators.credits.get(commit.sha) ?? [];
+  for (const profile of oscillators.forCommit(commit)) {
+    const badge = el("span", "diff-agent-badge", `◈ ${profile.name} · ${profile.formula}`);
+    badge.style.setProperty("--agent", signatureColor(profile));
+    badge.title = local.includes(profile) ? "Local collaborator credit" : "Snapshot model";
+    metaRow.appendChild(badge);
+  }
+  if (ctx.agent.id && !ctx.tour.active) {
+    const credited = local.some(p => p.id === ctx.agent.id);
+    const button = el("button", "diff-agent-badge",
+      `${credited ? "− Remove" : "+ Credit"} ${ctx.agent.name} · local`);
+    button.type = "button";
+    button.style.setProperty("--agent", signatureColor(ctx.agent));
+    button.title = "Toggle a local oscillator signature for this commit. Git history stays unchanged.";
+    button.addEventListener("click", () => {
+      const persisted = oscillators.toggleCredit(commit.sha, ctx.agent);
+      requestRender();
+      announce(`Credit ${credited ? "removed" : "added"}${persisted ? " locally" : " for this session only"}`);
+    });
+    metaRow.appendChild(button);
   }
   metaRow.appendChild(el("span", "diff-meta-sep", "·"));
   metaRow.appendChild(el("span", "diff-time", timeFull(Date.parse(commit.time))));

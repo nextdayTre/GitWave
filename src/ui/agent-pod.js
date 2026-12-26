@@ -9,7 +9,8 @@
  * Zero hex literals; untrusted text is rendered exclusively via textContent.
  */
 
-import { ctx, setAgent } from "../app.ts";
+import { ctx, oscillators, setAgent, signatureColor } from "../app.ts";
+import { profileId, signatureOf } from "../core/profiles.ts";
 import {
   AGENT_ACTIVITIES,
   AGENT_COLOR_TOKENS,
@@ -47,34 +48,11 @@ let lastAnnouncedAgentKey = "";
 
 /** Resolve the current agent signature colour to a concrete theme hex. */
 export function resolveAgentColor() {
-  const P = ctx.palette;
-  const fallback = P ? P.agent : "currentColor";
-  if (!P) return fallback;
-  const cfg = ctx.agent;
-  if (cfg.customColor) return cfg.customColor;
-  const tok = cfg.colorToken;
-  if (tok === "agent") return P.agent;
-  if (tok === "ok") return P.ok;
-  if (tok === "open") return P.open;
-  if (tok === "risk") return P.risk;
-  if (tok === "review") return P.review;
-  if (tok.startsWith("id")) {
-    const idx = Number(tok.slice(2));
-    return P.identity[idx] ?? P.agent;
-  }
-  return P.agent;
+  return signatureColor(ctx.agent);
 }
 
 function tokenHex(tok) {
-  const P = ctx.palette;
-  if (!P) return "";
-  if (tok === "agent") return P.agent;
-  if (tok === "ok") return P.ok;
-  if (tok === "open") return P.open;
-  if (tok === "risk") return P.risk;
-  if (tok === "review") return P.review;
-  if (tok.startsWith("id")) return P.identity[Number(tok.slice(2))] ?? P.agent;
-  return P.agent;
+  return signatureColor({ colorToken: tok });
 }
 
 export function invalidateAgentPodSize() {
@@ -285,6 +263,14 @@ export function toggleAgentPod() {
 }
 
 function attachDrag(handle, pod) {
+  handle.title = "Drag to float · double-click to return to Sources";
+  handle.addEventListener("dblclick", event => {
+    if (event.target.closest("button")) return;
+    customPos = null;
+    for (const side of ["left", "right", "top", "bottom"]) pod.style.removeProperty(side);
+    invalidateAgentPodSize();
+    renderAgentPod();
+  });
   handle.addEventListener("pointerdown", (event) => {
     if (event.target instanceof Element && event.target.closest("button, input, select")) return;
     const rect = pod.getBoundingClientRect();
@@ -295,6 +281,10 @@ function attachDrag(handle, pod) {
 
   handle.addEventListener("pointermove", (event) => {
     if (!dragOffset) return;
+    if (pod.classList.contains("is-docked")) {
+      pod.classList.remove("is-docked");
+      invalidateAgentPodSize();
+    }
     const rect = pod.getBoundingClientRect();
     const maxX = Math.max(8, window.innerWidth - rect.width - 8);
     const maxY = Math.max(8, window.innerHeight - rect.height - 8);
@@ -326,6 +316,46 @@ function renderTuner(container) {
   const cfg = ctx.agent;
   const formulaMeta = AGENT_FORMULAS.find((f) => f.id === cfg.formula) ?? AGENT_FORMULAS[0];
 
+  const row = el("div", "ap-row");
+  const select = el("select", "ap-input");
+  select.setAttribute("aria-label", "Saved oscillator profile");
+  if (!cfg.id) select.add(new Option("Link preview", ""));
+  for (const profile of oscillators.profiles.values()) {
+    select.add(new Option(`${profile.name} · ${profile.id}`, profile.id));
+  }
+  select.value = cfg.id;
+  select.disabled = ctx.tour.active;
+  select.addEventListener("change", () => setAgent({ id: select.value }));
+  const add = el("button", "ap-tour-btn", cfg.id ? "+ new" : "save as");
+  add.type = "button";
+  add.disabled = ctx.tour.active;
+  row.append(el("span", "ap-label", "profile"), select, add);
+  container.appendChild(row);
+  add.addEventListener("click", () => {
+    const input = el("input", "ap-input");
+    input.placeholder = "Unique collaborator ID";
+    input.setAttribute("aria-label", "New collaborator ID");
+    input.maxLength = 32;
+    const create = el("button", "ap-tour-btn", "save");
+    create.type = "button";
+    const confirm = () => {
+      const id = profileId(input.value);
+      if (!id || oscillators.profiles.has(id)) {
+        input.setCustomValidity("Choose a unique profile ID.");
+        input.reportValidity();
+        return;
+      }
+      setAgent(cfg.id ? { id, name: input.value.trim() } : { ...signatureOf(cfg), id });
+    };
+    create.addEventListener("click", confirm);
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter") confirm();
+      if (e.key === "Escape") row.replaceChildren(select, add);
+    });
+    row.replaceChildren(input, create);
+    input.focus();
+  });
+
   /* Identity name row */
   const nameRow = el("div", "ap-row");
   nameRow.appendChild(el("span", "ap-label", "name"));
@@ -336,7 +366,7 @@ function renderTuner(container) {
   nameInput.value = cfg.name;
   nameInput.setAttribute("aria-label", "Agent oscillator name");
   nameInput.addEventListener("change", () => {
-    setAgent({ name: nameInput.value || "Antigravity" });
+    setAgent({ name: nameInput.value.trim() || cfg.name });
   });
   nameRow.appendChild(nameInput);
   container.appendChild(nameRow);
@@ -387,9 +417,12 @@ function renderTuner(container) {
 
   /* Modulation sliders */
   const sliders = [
-    { key: "carrier", label: "carrier", min: 1, max: 7, step: 0.25 },
-    { key: "modDepth", label: "mod", min: 0, max: 2.2, step: 0.05 },
+    { key: "carrier", label: "carrier", min: 1, max: 8, step: 0.25 },
+    { key: "modRatio", label: "ratio", min: 0.5, max: 6, step: 0.01 },
+    { key: "modDepth", label: "mod", min: 0, max: 2.5, step: 0.01 },
     { key: "fold", label: "fold", min: 0, max: 2, step: 0.05 },
+    { key: "detune", label: "detune", min: 0, max: 1.5, step: 0.01 },
+    { key: "symmetry", label: "bias", min: -0.8, max: 0.8, step: 0.01 },
   ];
   const sliderGrid = el("div", "ap-sliders");
   for (const s of sliders) {
@@ -467,15 +500,18 @@ export function renderAgentPod() {
   pod.style.setProperty("--agent-sw", accent);
   pod.classList.toggle("is-minimized", cfg.minimized);
   pod.classList.toggle("is-busy", cfg.activity !== "idle");
+  pod.classList.toggle("is-docked", !customPos && ctx.treeOpen);
+  pod.classList.toggle("is-tuning", configOpen && !cfg.minimized);
 
   if (customPos) {
-    pod.style.left = `${Math.round(customPos.left)}px`;
+    pod.style.left = `${Math.max(8, Math.min(Math.round(customPos.left), innerWidth - 294))}px`;
     pod.style.top = `${Math.round(customPos.top)}px`;
     pod.style.right = "auto";
     pod.style.bottom = "auto";
   }
 
   const sig = JSON.stringify([
+    cfg.id,
     cfg.name,
     cfg.role,
     cfg.formula,
@@ -492,6 +528,7 @@ export function renderAgentPod() {
   ]);
 
   if (podBuilt && sig === lastSig) {
+    if (customPos) pod.style.top = `${Math.max(8, Math.min(customPos.top, innerHeight - pod.offsetHeight - 8))}px`;
     drawAgentPodFrame();
     return;
   }
@@ -533,7 +570,8 @@ export function renderAgentPod() {
   tuneBtn.type = "button";
   tuneBtn.className = configOpen ? "ap-ico-btn is-active" : "ap-ico-btn";
   tuneBtn.textContent = "⚙";
-  tuneBtn.title = "Configure agent color, waveform formula & task modulation";
+  tuneBtn.title = "Switch or create a collaborator profile and tune its signature";
+  tuneBtn.setAttribute("aria-label", "Oscillator profiles and tuning");
   tuneBtn.setAttribute("aria-pressed", configOpen ? "true" : "false");
   tuneBtn.addEventListener("click", () => {
     configOpen = !configOpen;
@@ -576,7 +614,7 @@ export function renderAgentPod() {
     invalidateAgentPodSize();
 
     const metaOverlay = el("div", "ap-screen-meta");
-    metaOverlay.appendChild(el("span", "ap-formula-tag", cfg.formula));
+    metaOverlay.appendChild(el("span", "ap-formula-tag", AGENT_FORMULAS.find(f => f.id === cfg.formula)?.label));
     if (cfg.repo) metaOverlay.appendChild(el("span", "ap-repo-tag", cfg.repo));
     screen.appendChild(metaOverlay);
     pod.appendChild(screen);
@@ -601,6 +639,7 @@ export function renderAgentPod() {
       pod.appendChild(tuner);
     }
 
+    if (customPos) pod.style.top = `${Math.max(8, Math.min(customPos.top, innerHeight - pod.offsetHeight - 8))}px`;
     drawAgentPodFrame();
   } else {
     podCanvas = null;

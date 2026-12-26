@@ -277,6 +277,21 @@ A 2-D scatter in the stage's bottom-right corner, drawn by `src/render/tension.j
 
 ## 9. Motion
 
+### Collaborator signatures
+
+The agent pod docks at the foot of Sources and detaches by dragging its header.
+Its profile holds a stable ID, display name, role, formula, signature colour and
+six tuning values. Astra's custom cyan is `#52e5ff`, with FM Glass, carrier 3,
+ratio 1.5, depth 0.72 and detune 0.08. Antigravity retains the theme's agent
+colour and Lissajous preset. FM detune offsets the carrier through depth while
+keeping the front slice in tune.
+
+Local credits snapshot the oscillator at the chosen commit. The active
+playhead carries small, stationary waveform samples below the corresponding
+slots. The selected stage slot adds names. The overview alternates the credited
+colours across its meter ticks and includes names in the accessible label.
+Neither the slot level nor the underlying Git data changes.
+
 The **LFO** is a transport, not a modulator of data: it advances the read head by one slot
 per tick. In 3D a sub-slot phase slides the surface between ticks. The surfaces also run an
 **ambient motion** independent of the transport: a slow breath and a travelling amber

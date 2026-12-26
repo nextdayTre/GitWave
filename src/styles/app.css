@@ -705,10 +705,11 @@ select:focus {
 
 /* ---- Kilohearts-Inspired Git Tree Sidebar -------------------------------- */
 
+body { --sources-width: 228px; }
 .git-tree {
   position: relative;
-  flex: 0 0 228px;
-  width: 228px;
+  flex: 0 0 var(--sources-width);
+  width: var(--sources-width);
   background: var(--panel);
   border-right: 1px solid var(--line);
   display: flex;
@@ -3608,10 +3609,7 @@ select:focus {
 
 /* Responsive adjustments */
 @media (max-width: 1160px) {
-  .git-tree {
-    flex: 0 0 196px;
-    width: 196px;
-  }
+  body { --sources-width: 196px; }
   .repo-readout {
     display: none;
   }
@@ -3665,7 +3663,7 @@ select:focus {
   --agent-sw: var(--agent);
   position: fixed;
   right: 18px;
-  bottom: 18px;
+  bottom: min(23vh, 204px);
   width: 286px;
   max-width: calc(100vw - 24px);
   z-index: 60;
@@ -3684,6 +3682,31 @@ select:focus {
 .agent-pod.is-minimized {
   width: auto;
   min-width: 224px;
+}
+
+/* Reserve a bay below the scrolling source tree. The tuner opens over the tree. */
+@media (min-width: 861px) {
+  body:has(.agent-pod.is-docked:not([hidden])) .tree-body {
+    margin-bottom: 183px;
+  }
+  body:has(.agent-pod.is-docked.is-minimized:not([hidden])) .tree-body {
+    margin-bottom: 48px;
+  }
+  .agent-pod.is-docked {
+    left: 6px;
+    bottom: 6px;
+    right: auto;
+    box-shadow: 0 0 16px color-mix(in srgb, var(--agent-sw) 9%, transparent);
+  }
+  .agent-pod.is-docked:not(.is-tuning) {
+    width: calc(var(--sources-width) - 12px);
+    min-width: 0;
+  }
+  .agent-pod.is-docked:not(.is-tuning) .ap-screen { height: 102px; }
+  .agent-pod.is-docked:not(.is-tuning) .ap-head { padding: 6px; gap: 4px; }
+  .agent-pod.is-docked:not(.is-tuning) .ap-id { gap: 4px; }
+  .agent-pod.is-docked:not(.is-tuning) .ap-live-pill { display: none; }
+  .agent-pod.is-docked .ap-tuner { max-height: min(338px, 100vh - 224px); }
 }
 
 .agent-pod.is-dragging {
@@ -3908,7 +3931,7 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 290px;
+  max-height: min(338px, 100vh - min(23vh, 204px) - 220px);
   overflow-y: auto;
 }
 

@@ -24,6 +24,7 @@ import type { SearchState } from "./core/search.ts";
 import { depthSlices } from "./core/depth.ts";
 import type { DepthSlice } from "./core/depth.ts";
 import { defaultAgentConfig, normalizeAgentPatch } from "./core/agent.ts";
+import { Oscillators } from "./state/oscillators.ts";
 import type { AgentOscConfig, AgentOscPatch } from "./core/agent.ts";
 import { gestureDef, gesturePose } from "./core/gesture.ts";
 import type { GestureId, GesturePose } from "./core/gesture.ts";
@@ -440,9 +441,26 @@ export const ctx: AppContext = {
   render: () => {},
 };
 
+export const oscillators = new Oscillators();
+
+export function signatureColor(profile: Pick<AgentOscConfig, "customColor" | "colorToken">): string {
+  const p = ctx.palette;
+  if (!p) return "currentColor";
+  if (profile.customColor) return profile.customColor;
+  const token = profile.colorToken;
+  return token.startsWith("id") ? p.identity[Number(token.slice(2))] ?? p.agent
+    : p[token as "agent" | "ok" | "open" | "risk" | "review"];
+}
+
+export function applyAgent(patch: AgentOscPatch): AgentOscConfig {
+  return ctx.tour.active
+    ? normalizeAgentPatch(ctx.agent, patch)
+    : oscillators.apply(ctx.agent, patch);
+}
+
 export function setAgent(patch: AgentOscPatch): AgentOscConfig {
   const prev = ctx.agent;
-  ctx.agent = normalizeAgentPatch(ctx.agent, patch);
+  ctx.agent = applyAgent(patch);
   audioHooks.onAgentChange?.(prev, ctx.agent);
   requestRender();
   return ctx.agent;
@@ -554,6 +572,7 @@ export function loadDemoDocument(): RepoDoc {
 }
 
 export function installDocument(doc: RepoDoc, view: View): void {
+  oscillators.openRepo(doc.repo.id);
   ctx.doc = freezeDoc(doc);
   ctx.model = buildModel(ctx.doc);
   ctx.view = view;

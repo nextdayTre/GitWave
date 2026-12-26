@@ -95,7 +95,7 @@ async function main() {
         "  gestures                         List the nine stage gesture verbs",
         "  gesture <id> [--detail ...] [--at 0.4]",
         "                                   Play a Git verb on the live stage",
-        "  agent [--name ...] [--color ...] [--formula ...] [--activity ...] [--task ...]",
+        "  agent [--id astra] [--name ...] [--color ...] [--formula ...] [--activity ...] [--task ...]",
       ].join("\n")
     );
     return;
@@ -186,6 +186,7 @@ async function main() {
     case "agent": {
       const patch = {
         visible: flags.hide ? false : true,
+        ...(flags.id ? { id: String(flags.id) } : {}),
         ...(flags.name ? { name: String(flags.name) } : {}),
         ...(flags.role ? { role: String(flags.role) } : {}),
         ...(flags.color ? { color: String(flags.color) } : {}),

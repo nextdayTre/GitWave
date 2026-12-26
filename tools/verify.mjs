@@ -31,7 +31,7 @@ import { shareFragment } from "../src/core/share.ts";
 
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const ARTIFACT = resolve(ROOT, "gitwave.html");
-const SHOTS = resolve(ROOT, "docs/screenshots");
+const SHOTS = resolve(ROOT, process.env.GITWAVE_SCREENSHOTS || "docs/screenshots");
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
@@ -268,6 +268,12 @@ if (agentState?.agent) {
   check("agent oscillator keeps color", agentState.agent.color === "#22d3ee", `color=${agentState.agent.color}`);
 }
 
+const astraRun = runChrome({ query: "?fresh&static=1&agentId=astra&selftest=1", dump: true });
+const astra = extractPre(astraRun.html, "gitwave-state")?.agent;
+check("Astra recalls FM Glass", astra?.id === "astra" && astra.formula === "fm" && astra.visible);
+check("Astra uses luminous cyan", astra?.color === "#52e5ff");
+check("Astra keeps slot geometry intact", extractPre(astraRun.html, "gitwave-selftest")?.ok);
+
 /* ---- 3c. stage gestures -------------------------------------------------- */
 
 const gestureRun = runChrome({
@@ -371,6 +377,6 @@ for (const [name, query] of shots) {
 for (const line of passes) console.log(`ok ${line}`);
 for (const line of failures) console.error(`x  ${line}`);
 console.log(
-  `\n${passes.length}/${passes.length + failures.length} checks passed · screenshots in docs/screenshots`
+  `\n${passes.length}/${passes.length + failures.length} checks passed · screenshots in ${SHOTS}`
 );
 process.exit(failures.length ? 1 : 0);

@@ -9,6 +9,80 @@ import {
   normalizeAgentPatch,
   sampleAgentSlice,
 } from "../src/core/agent.ts";
+import { Oscillators } from "../src/state/oscillators.ts";
+import { preset } from "../src/core/profiles.ts";
+import type { Commit } from "../src/core/types.ts";
+
+function memoryStore() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value); },
+    data,
+  };
+}
+
+test("profiles: Astra recalls her own FM Glass signature without carrying private activity", () => {
+  const store = memoryStore();
+  const bank = new Oscillators();
+  const first = bank.apply(bank.restore(store), { name: "Gravity", params: { fold: 1.7 },
+    task: "private task", activity: "reading", repo: "private repo", liveConnected: true });
+  const astra = bank.apply(first, { id: "Astra" });
+  assert.equal(astra.name, "Astra");
+  assert.equal(astra.formula, "fm");
+  assert.equal(astra.customColor, "#52e5ff");
+  assert.deepEqual(astra.params, { carrier: 3, modRatio: 1.5, modDepth: 0.72, detune: 0.08, fold: 0.55, symmetry: 0 });
+  assert.equal(astra.activity, "idle");
+  assert.equal(astra.liveConnected, true);
+  assert.notEqual(astra.task, first.task);
+  assert.notDeepEqual(evaluateAgentSlice(astra, 0.6, 0), evaluateAgentSlice(
+    normalizeAgentPatch(astra, { params: { detune: 0 } }), 0.6, 0));
+  const child = bank.apply(astra, { id: "astra-review", formula: "fold", params: { carrier: 6 } });
+  assert.equal(child.name, "astra-review");
+  const original = bank.apply(child, { id: "antigravity" });
+  assert.equal(original.name, "Gravity");
+  assert.equal(original.params.fold, 1.7);
+  bank.apply(original, { id: "astra", params: { modDepth: 0.95 } });
+  const restored = new Oscillators().restore(store);
+  assert.equal(restored.id, "astra");
+  assert.equal(restored.params.modDepth, 0.95);
+  assert.equal(restored.liveConnected, false);
+  assert.doesNotMatch(JSON.stringify([...store.data]), /private|liveConnected|activity|task/);
+});
+
+test("profiles: multiple local credits survive tuning and reload, scoped to repo and SHA", () => {
+  const store = memoryStore();
+  const bank = new Oscillators();
+  const commit = Object.freeze({ sha: "aa", agent: null }) as Commit;
+  const original = bank.restore(store);
+  const astra = bank.apply(original, { id: "astra" });
+  bank.openRepo("one");
+  assert.deepEqual(bank.forCommit(commit), []);
+  bank.toggleCredit(commit.sha, astra);
+  bank.toggleCredit(commit.sha, original);
+  bank.apply(astra, { formula: "pulse" });
+  const other = new Oscillators();
+  other.restore(store);
+  other.openRepo("two");
+  assert.deepEqual(other.forCommit(commit), []);
+  other.openRepo("one");
+  assert.deepEqual(other.forCommit(commit).map(p => p.formula), ["fm", "lissajous"]);
+  assert.deepEqual(other.forCommit({ ...commit, sha: "bb" }), []);
+  other.toggleCredit(commit.sha, original);
+  assert.deepEqual(other.forCommit(commit).map(p => p.id), ["astra"]);
+  other.toggleCredit(commit.sha, astra);
+  assert.deepEqual(other.forCommit(commit), []);
+  assert.equal(other.forCommit({ ...commit, agent: { model: "Astra", runtime: "test" } })[0].id, "astra");
+});
+
+test("profiles: malformed or blocked storage and shared previews cannot replace presets", () => {
+  const bank = new Oscillators();
+  const first = bank.restore({ getItem: () => "{", setItem: () => { throw Error("blocked"); } });
+  const preview = bank.apply({ ...first, id: "" }, { name: "External", formula: "pulse" });
+  assert.equal(bank.apply(preview, { id: "antigravity" }).name, "Antigravity");
+  assert.equal(bank.apply(first, { id: "astra" }).name, "Astra");
+  assert.equal(bank.profiles.get("astra")?.customColor, preset("astra").customColor);
+});
 
 test("agent: all formulas and activities produce deterministic values bounded in [-1, 1]", () => {
   const base = defaultAgentConfig();

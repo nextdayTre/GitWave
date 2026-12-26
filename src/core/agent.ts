@@ -328,7 +328,8 @@ function evalFormula(
   switch (formula) {
     case "fm": {
       const mod = d * (0.65 + 0.55 * z) * Math.sin(theta * m - phi * 1.15 + zTwist);
-      return Math.sin(theta * c + phi + mod);
+      // Offset the sidebands progressively through depth, keeping the front carrier in tune.
+      return Math.sin(theta * c + phi + mod + theta * z * det);
     }
     case "harmonic": {
       const h1 = Math.sin(theta * c + phi + zTwist * 0.6);

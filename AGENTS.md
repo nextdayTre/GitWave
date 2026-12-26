@@ -162,6 +162,14 @@ and captures the twenty-three documented screenshots into `docs/screenshots/`.
 
 ## Agent surface (shipped)
 
+Each collaborator can recall or customize a local oscillator with a stable ID
+(up to 32 characters). Use `gitwave_set_agent_oscillator` with your own `id`,
+or `node tools/gitwave-cli.mjs agent --id astra` for Astra. Give subagents their
+own IDs. Omit tuning fields on return to keep the user's settings. The in-page
+bridge exposes `listAgentProfiles()`. Task updates are ephemeral. Local diff
+credits are separate from Git authorship and should only be assigned with
+explicit evidence. See [Collaborator oscillators](README.md#collaborator-oscillators).
+
 `window.gitwave` is a zero-network in-page bridge over the same core: read tools
 (`repoSummary`, `listRefs`, `searchCommits`, `commitDetail`, `tensionReport`,
 `compareRefs`), view steering, document loading, the Floating Agent Oscillator, and the

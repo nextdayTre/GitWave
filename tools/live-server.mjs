@@ -16,6 +16,7 @@
  */
 
 import { createServer } from "node:http";
+import { profileId } from "../src/core/profiles.ts";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,12 +75,6 @@ const snapshotCache = new Map();
 const MAX_REPO_CACHE = 12;
 
 let lastAgentState = {
-  id: "antigravity",
-  name: "Antigravity",
-  role: "live-agent",
-  colorToken: "agent",
-  customColor: null,
-  formula: "lissajous",
   activity: "idle",
   task: "Connected to local live companion",
   visible: true,
@@ -864,9 +859,13 @@ const server = createServer(async (req, res) => {
       }
 
       if (method === "setAgent") {
+        const id = profileId(params.id) || profileId(params.name);
+        const previous = id && id !== lastAgentState.id ? { repo: lastAgentState.repo, visible: true } : lastAgentState;
         lastAgentState = {
-          ...lastAgentState,
+          ...previous,
           ...params,
+          ...(id ? { id } : {}),
+          params: { ...previous.params, ...params.params },
           liveConnected: true,
         };
         broadcast("command", { method: "setAgent", params: { ...params, liveConnected: true } });

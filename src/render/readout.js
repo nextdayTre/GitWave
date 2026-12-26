@@ -4,7 +4,7 @@
  * Every commit string is written with textContent: subjects are untrusted.
  */
 
-import { ctx } from "../app.ts";
+import { ctx, oscillators, signatureColor } from "../app.ts";
 import { dateShort, timeFull } from "../core/samples.ts";
 import { wtPosOf } from "../core/view.ts";
 import { openDiffView } from "../ui/diff.js";
@@ -103,7 +103,7 @@ function renderCommitCard() {
   if (!sha || !author || !subject || !stats || !copy) return;
 
   const commit = ctx.focusCommit;
-  const key = `${ctx.doc?.repo.id ?? ""}|${commit?.sha ?? ""}`;
+  const key = `${ctx.doc?.repo.id ?? ""}|${commit?.sha ?? ""}|${oscillators.revision}|${ctx.view?.theme}`;
   if (key === lastCommitCardKey) return;
   lastCommitCardKey = key;
 
@@ -127,6 +127,12 @@ function renderCommitCard() {
     author.append(document.createTextNode(" "));
     author.append(stat("◈ agent", "agent-mark"));
     if (commit.agent) author.append(document.createTextNode(` ${commit.agent.model}`));
+  }
+  for (const profile of oscillators.forCommit(commit)) {
+    const badge = stat(` ◈ ${profile.name}`, "agent-mark");
+    badge.style.color = signatureColor(profile);
+    badge.title = `${profile.id} · ${profile.formula}`;
+    author.append(badge);
   }
   subject.textContent = commit.subject;
 

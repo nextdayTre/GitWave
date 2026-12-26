@@ -7,6 +7,8 @@
  */
 
 import {
+  applyAgent,
+  oscillators,
   ctx,
   currentGesturePose,
   getState,
@@ -21,6 +23,7 @@ import {
 import type { LiveRepoSummary, LiveSyncState } from "./app.ts";
 import { AGENT_ACTIVITIES, AGENT_FORMULAS, evaluateAgentSlice, normalizeAgentPatch } from "./core/agent.ts";
 import type { AgentOscPatch } from "./core/agent.ts";
+import { profileId } from "./core/profiles.ts";
 import { stimulusFieldFromSlice, stimulusFieldFromSlots } from "./core/sonify.ts";
 import type { AudioSettingsPatch } from "./core/sonify.ts";
 import {
@@ -69,6 +72,12 @@ export interface BridgeEnvelope<T = unknown> {
   ok: boolean;
   data?: T;
   error?: { code: string; message: string };
+}
+
+// Legacy clients only provided a name. Give them their own profile too.
+function externalAgent(patch: AgentOscPatch = {}): AgentOscPatch {
+  const id = profileId(patch?.id) || profileId(patch?.name);
+  return id ? { ...patch, id } : patch ?? {};
 }
 
 function ok<T>(data: T): BridgeEnvelope<T> {
@@ -363,8 +372,12 @@ export function createBridge() {
     },
 
     setAgent(patch: AgentOscPatch): BridgeEnvelope {
-      const updated = setAgent(patch);
+      const updated = setAgent(externalAgent(patch));
       return ok({ ...updated, params: { ...updated.params } });
+    },
+
+    listAgentProfiles(): BridgeEnvelope {
+      return ok([...oscillators.profiles.values()].map(p => ({ ...p, params: { ...p.params } })));
     },
 
     listAgentFormulas(): BridgeEnvelope {
@@ -535,7 +548,7 @@ export function createBridge() {
       }
 
       if (p.agent) {
-        ctx.agent = normalizeAgentPatch(ctx.agent, p.agent);
+        ctx.agent = applyAgent(externalAgent(p.agent));
       }
 
       const observed = observe(before, liveAttached);
@@ -735,6 +748,8 @@ export function createBridge() {
           return api.setAgent(p as AgentOscPatch);
         case "getAgent":
           return api.getAgent();
+        case "listAgentProfiles":
+          return api.listAgentProfiles();
         case "listGestures":
           return api.listGestures();
         case "playGesture":
