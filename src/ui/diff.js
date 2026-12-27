@@ -10,11 +10,14 @@
 
 import { ctx, oscillators, requestRender, setView, signatureColor } from "../app.ts";
 import {
+  DAY,
   SLOT_COUNT,
+  dateFull,
   dateMedium,
   slotIndexForTime,
   timeFull,
 } from "../core/samples.ts";
+import { calendarDays, utcDay } from "../core/calendar.ts";
 import { searchCommits } from "../core/search.ts";
 import { focusCommitView, focusSlot, pinModule } from "../core/view.ts";
 import { clear, el, shortSha } from "./dom.js";
@@ -330,7 +333,7 @@ function renderWorkingTreeDiffView(host) {
     ? ctx.view.rack
       ? "← back to rack"
       : "← back to stage"
-    : "← back to 2D";
+    : ctx.register ? "← back to 2D" : "← back to calendar";
   backBtn.title = "Return to wavetable view (Esc)";
   backBtn.addEventListener("click", closeDiffView);
   bar.appendChild(backBtn);
@@ -588,7 +591,7 @@ function renderFilePreviewView(host) {
       ? ctx.view.rack
         ? "← back to rack"
         : "← back to stage"
-      : "← back to 2D";
+      : ctx.register ? "← back to 2D" : "← back to calendar";
   backBtn.title = "Return without changing Rack oscillators (Esc)";
   backBtn.addEventListener("click", closeDiffView);
   bar.appendChild(backBtn);
@@ -963,8 +966,10 @@ export function renderDiffView() {
     }
   }
 
-  const slotCommits =
-    activeSlot && activeSlot.commits.length
+  const day = commit && !ctx.view.depth && !ctx.register ? utcDay(Date.parse(commit.time)) : null;
+  const slotCommits = day !== null
+    ? calendarDays(ctx.model, ctx.search.shas, day, day + DAY).days[0].commits.reverse()
+    : activeSlot && activeSlot.commits.length
       ? [...activeSlot.commits].reverse()
       : commit
         ? [commit]
@@ -979,13 +984,14 @@ export function renderDiffView() {
     ? ctx.view.rack
       ? "← back to rack"
       : "← back to stage"
-    : "← back to 2D";
+    : ctx.register ? "← back to 2D" : "← back to calendar";
   backBtn.title = "Return to wavetable view (Esc)";
   backBtn.addEventListener("click", closeDiffView);
   bar.appendChild(backBtn);
 
-  const crumbText =
-    activeSlot && slotIndex >= 0
+  const crumbText = day !== null
+    ? `${dateFull(day)} UTC · ${slotCommits.length} commit${slotCommits.length === 1 ? "" : "s"}`
+    : activeSlot && slotIndex >= 0
       ? `SLOT ${slotIndex + 1}/${SLOT_COUNT} · ${dateMedium(activeSlot.startMs)} – ${dateMedium(
           activeSlot.endMs
         )} · ${activeSlot.count} commit${activeSlot.count === 1 ? "" : "s"}`
@@ -1074,7 +1080,7 @@ export function renderDiffView() {
     el(
       "div",
       "diff-side-head",
-      `COMMITS IN SLICE (${slotCommits.length})`
+      `COMMITS IN ${day !== null ? "DAY" : "SLICE"} (${slotCommits.length})`
     )
   );
   const cList = el("div", "diff-commit-list");

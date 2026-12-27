@@ -47,7 +47,7 @@ export class Oscillators {
     this.store = store;
     this.readBank();
     const last = this.profiles.get(profileId(this.read(ACTIVE)[0]));
-    return last ? recallAgent(preset(last.id), last) : preset("antigravity");
+    return last ? { ...recallAgent(preset(last.id), last), visible: true } : preset("antigravity");
   }
 
   apply(current: AgentOscConfig, patch: AgentOscPatch): AgentOscConfig {
@@ -59,13 +59,14 @@ export class Oscillators {
     // An empty id is a link preview. Only explicit selection leaves preview mode.
     if (!next.id) return next;
     const profile = signatureOf(next);
-    if (JSON.stringify(profile) !== JSON.stringify(this.profiles.get(next.id))) {
+    const tuned = JSON.stringify(profile) !== JSON.stringify(this.profiles.get(next.id));
+    if (tuned) {
       this.readBank();
       this.profiles.set(next.id, profile);
       this.write(BANK, [...this.profiles.values()]);
       this.revision++;
     }
-    if (id) this.write(ACTIVE, [id]);
+    if (id || tuned) this.write(ACTIVE, [next.id]);
     return next;
   }
 

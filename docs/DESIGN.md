@@ -241,6 +241,19 @@ front line → read head → focus/search marks → scan. No grid, no level labe
 
 ---
 
+### Calendar
+
+Moving between Stage and Calendar tilts the live wavetable toward an overhead
+view over 520 ms. The transition leaves the Stage camera, 2D scope and strip
+geometry intact. Reduced motion and `?static=1` skip the tilt.
+
+The grid starts on Monday and groups commits by UTC day. Four weeks occupy
+28 cells. Month view uses as many rows as the month needs. Each active day
+draws 24 hourly churn values on one shared scale across the visible dates.
+The snapshot date uses amber, selection uses the theme accent, and diamonds
+carry collaborator colours. Short windows give priority to dates and totals.
+The strip below keeps its own 32-slot time scale.
+
 ## 7. The strip
 
 One button per slot, in the same 32-column grid and the same gap. Contents:

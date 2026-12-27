@@ -299,6 +299,7 @@ export interface AppContext {
   rackSync: boolean;
   /** UI sub-mode when in 3D: 'rack' | 'stage' | 'browser', or '2d' when depth=false. */
   browserOpen: boolean;
+  register: boolean;
   /** Full Commit/Diff inspector overlay replacing the Rack/Stage wavetable view. */
   diffOpen: boolean;
   /** Whether the inspector is viewing a committed slice, live Burn Tray, or File/Folder preview. */
@@ -392,6 +393,7 @@ export const ctx: AppContext = {
   isTransportTick: false,
   rackSync: true,
   browserOpen: false,
+  register: false,
   diffOpen: false,
   diffTarget: "commit",
   diffFile: null,
@@ -634,7 +636,7 @@ export function recompute(): void {
       : "all commits";
 
   const waves: Wave[] = [];
-  if (!view.depth) {
+  if (!view.depth && ctx.register) {
     for (const id of view.refs) {
       const ref = model.refsById.get(id);
       if (!ref) continue;

@@ -124,9 +124,9 @@ export const TOUR_CHAPTERS: readonly TourChapter[] = [
   },
   {
     id: "register",
-    eyebrow: "06 / 07 · 2D REGISTER & PR TENSION",
-    title: "Warmth is reserved strictly for attention",
-    body: "Switch to 2D to read every branch as a bounded monotone wave on the same 32-slot timeline. Cool hues are identity; amber signals open pull requests; coral warns when work goes stale past 14 days or hits a conflict.",
+    eyebrow: "06 / 07 · CALENDAR & PR TENSION",
+    title: "Find a day and open its changes",
+    body: "Calendar groups the work into UTC days. Read the hourly trace, choose a day to inspect its commits or switch to Month to browse a complete month. The tension pad below tracks open pull requests.",
     tip: "Click the Tension Pad (or press P) to inspect every open pull request",
     durationMs: 7400,
     ui: { mode: "2d" },

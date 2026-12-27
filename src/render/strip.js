@@ -23,7 +23,7 @@ function redraw() {
     if (ctx.view.rack) drawRackFrames();
     else drawDepth();
   } else {
-    drawWave();
+    if (ctx.register) drawWave();
   }
 }
 

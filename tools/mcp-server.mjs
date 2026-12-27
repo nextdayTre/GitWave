@@ -176,12 +176,12 @@ const TOOLS = [
   {
     name: "gitwave_steer_ui",
     description:
-      "Visually steer any open GitWave Live browser window (read-only view changes): switch mode (rack/stage/browser/2d/diff), load a local repo, search, focus a ref or commit, spawn custom oscillator rack modules, change theme, span, WT POS time-travel, or play a Git verb as a stage gesture.",
+      "Visually steer any open GitWave Live browser window (read-only view changes): switch mode (rack/stage/browser/calendar/diff), load a local repo, search, focus a ref or commit, spawn custom oscillator rack modules, change theme, span, WT POS time-travel, or play a Git verb as a stage gesture.",
     inputSchema: {
       type: "object",
       properties: {
         loadRepo: { type: "string", description: "Hot-load a local repository path into the live browser UI." },
-        mode: { type: "string", enum: ["rack", "stage", "browser", "2d", "diff"] },
+        mode: { type: "string", enum: ["rack", "stage", "browser", "calendar", "2d", "diff"] },
         theme: { type: "string", description: "Theme id (signal, kilohearts, velvet, circuit, acid, ember, spectral, bitwave, mono)." },
         span: { type: "string", enum: ["7d", "30d", "90d", "all"] },
         query: { type: "string", description: "Filter query to apply on screen." },

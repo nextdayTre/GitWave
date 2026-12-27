@@ -1436,6 +1436,7 @@ body { --sources-width: 228px; }
 }
 
 .stage[data-mode="rack"] .stage-bar,
+.stage[data-mode="calendar"] .stage-bar,
 .stage[data-mode="browser"] .stage-bar,
 .stage[data-mode="diff"] .stage-bar {
   display: none;
@@ -1546,6 +1547,182 @@ body { --sources-width: 228px; }
 .legend-pr {
   font-size: 7px;
   color: var(--open);
+}
+
+/* Top-down calendar. Keep the calendar grid distinct from the transport strip. */
+.calendar-hinge {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  transform-origin: top;
+  pointer-events: none;
+  z-index: 9;
+}
+.stage:has(.calendar-hinge.returning) .calendar[hidden] {
+  display: flex !important;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: var(--bg);
+  z-index: 8;
+  animation: calendar-release 360ms ease-in forwards;
+}
+@keyframes calendar-release {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.calendar {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 clamp(12px, 1.6vw, 28px);
+  container-type: size;
+  background: radial-gradient(ellipse at 40% 0%, color-mix(in srgb, var(--ok) 4%, transparent), transparent 65%);
+}
+.cal-header, .cal-selection, .cal-nav, .cal-stats, .cal-marks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: clamp(10px, 3cqh, 24px) 0;
+}
+.cal-heading h2 {
+  margin: 0 0 5px;
+  font-size: clamp(17px, 2cqw, 24px);
+  letter-spacing: -0.035em;
+  font-weight: 600;
+}
+#calSummary, .cal-stats, .cal-count, .cal-week, .cal-selection code {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.cal-nav { gap: 4px; }
+.cal-nav button {
+  font: 600 11px var(--sans);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 5px;
+  color: var(--dim);
+  height: 29px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+#calPrev, #calNext { font-size: 18px; min-width: 30px; }
+#calPrev { margin-left: 10px; }
+.cal-nav button:hover:enabled, .cal-nav button[aria-pressed="true"] {
+  color: var(--ok-hi);
+  background: color-mix(in srgb, var(--ok) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--line));
+}
+.cal-nav button:disabled, .cal-day:disabled { opacity: 0.4; cursor: default; }
+.cal-paper {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cal-week, .cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.cal-week {
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 10px;
+  margin-bottom: 8px;
+}
+.cal-week span { padding-left: 10px; }
+.cal-days {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  padding: 2px;
+}
+.cal-day {
+  appearance: none;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: clamp(5px, 1.25cqh, 11px) clamp(6px, 0.9cqw, 13px);
+  overflow: hidden;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--panel) 48%, var(--bg));
+  cursor: pointer;
+  transition: background-color 140ms, border-color 140ms;
+}
+.cal-day.has-work {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+}
+.cal-day:enabled:hover { background: var(--panel-hover); border-color: var(--line-hi); }
+.cal-day[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ok) 9%, var(--panel));
+  border-color: var(--ok);
+  box-shadow: inset 0 0 15px color-mix(in srgb, var(--ok) 6%, transparent);
+}
+.cal-number { font: 600 13px var(--sans); white-space: nowrap; }
+.cal-number.is-snapshot { color: var(--open); }
+.cal-count { justify-self: end; font-size: 10px; white-space: nowrap; }
+.cal-trace {
+  display: block;
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 100%;
+  max-height: 48px;
+  min-height: 0;
+}
+.cal-stats { grid-column: 1 / -1; font-size: 10px; gap: 6px; overflow: hidden; }
+.cal-plus, .cal-selection code { color: var(--ok); }
+.cal-marks { margin-left: auto; gap: 2px; }
+.cal-selection {
+  min-height: clamp(39px, 8cqh, 60px);
+  color: var(--dim);
+  gap: 12px;
+}
+.cal-selection strong { color: var(--text); white-space: nowrap; }
+.cal-subject { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-selection button { min-height: 26px; flex-shrink: 0; }
+@container (max-width: 850px) {
+  .cal-count { font-size: 9px; }
+  .cal-stats { font-size: 9px; gap: 3px; }
+  .cal-number { font-size: 11px; }
+  .cal-header { padding: 9px 0; }
+  .cal-day { padding: 5px; }
+}
+@container (max-width: 680px) {
+  .cal-paper { --min-cal: 675px; }
+  .cal-week, .cal-days { min-width: var(--min-cal); }
+}
+@container (max-height: 475px) {
+  .cal-header { padding-block: 7px; }
+  .cal-day { padding-block: 3px; gap: 1px; }
+  .cal-days { gap: 3px; }
+}
+@container (max-height: 385px) {
+  .cal-day { padding-block: 2px; }
+  .cal-days.is-month .cal-trace { display: none; }
+  .cal-number, .cal-week, .cal-count, .cal-stats { font-size: 9px; }
+  .cal-stats { grid-row: 3; }
+  .cal-week { margin-bottom: 3px; }
+  .cal-selection { min-height: 32px; }
+  .cal-heading h2 { margin-bottom: 2px; font-size: 15px; }
+  .cal-days { min-height: calc(var(--rows) * 33px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cal-day { transition: none; }
 }
 
 /* ---- Hero 3D Viewport + Paired 2D Oscilloscope (Warpenter Stage Mode) ---- */
@@ -3608,7 +3785,18 @@ body { --sources-width: 228px; }
 }
 
 /* Responsive adjustments */
+@media (max-width: 1050px) {
+  .version output { display: none; }
+  .find { min-width: 104px; }
+}
+@media (max-width: 900px) {
+  .topbar { flex-wrap: wrap; height: auto; flex-basis: auto; padding-block: 6px; }
+}
 @media (max-width: 1160px) {
+  .topbar { gap: 7px; padding-inline: 9px; }
+  .mode-btn { padding-inline: 7px; }
+  .version input[type="range"] { width: 70px; }
+  .brand-wave { display: none; }
   body { --sources-width: 196px; }
   .repo-readout {
     display: none;

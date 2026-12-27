@@ -62,9 +62,9 @@ export function toggleTree() {
 export function setUiMode(mode) {
   if (!ctx.view || !ctx.model) return;
   ctx.diffOpen = false;
-  if (mode === "2d") {
+  if (mode === "2d" || mode === "calendar") {
     ctx.browserOpen = false;
-    setView({ ...ctx.view, depth: false });
+    setView({ ...ctx.view, depth: false, motion: { ...ctx.view.motion, playing: false } });
     return;
   }
   let next = ctx.view;
@@ -209,14 +209,7 @@ export function togglePlay() {
 
 export function toggleDepth() {
   if (!ctx.view || !ctx.model) return;
-  const depth = !ctx.view.depth;
-  let next = { ...ctx.view, depth };
-  if (depth) {
-    next = { ...next, rack: true };
-    if (next.span === "all") next = setSpan(ctx.model, next, "90d");
-  }
-  setView(next);
-  if (depth) startDepthScan();
+  setUiMode(ctx.view.depth ? "2d" : ctx.view.rack ? "rack" : "stage");
 }
 
 function splitOpen(by) {

@@ -46,7 +46,7 @@
     <button class="mode-btn" id="modeBrowser" type="button" aria-pressed="false"
             title="Floating 3D Wavetable Browser — explore branches, authors and presets">browser</button>
     <button class="mode-btn" id="mode2d" type="button" aria-pressed="false"
-            title="2D Multi-Ref History Register">2D</button>
+            title="Daily activity · four weeks or a calendar month (D)">calendar</button>
   </nav>
 
   <div class="find">
@@ -135,6 +135,29 @@
       </div>
 
       <div class="legend" id="legend" aria-label="Visible refs"></div>
+
+      <section id="calendar" class="calendar" aria-label="Repository calendar" hidden>
+        <header class="cal-header">
+          <div class="cal-heading">
+            <h2 id="calRange" aria-live="polite"></h2>
+            <div id="calSummary"></div>
+          </div>
+          <div class="cal-nav">
+            <button type="button" id="calWeeks" aria-pressed="true">4 weeks</button>
+            <button type="button" id="calMonth" aria-pressed="false">Month</button>
+            <button type="button" id="calPrev">‹</button>
+            <button type="button" id="calNow" title="Return to the repository snapshot">Latest</button>
+            <button type="button" id="calNext">›</button>
+          </div>
+        </header>
+        <div class="cal-paper">
+          <div class="cal-week" aria-hidden="true">
+            <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+          </div>
+          <div id="calDays" class="cal-days" role="group" aria-label="Days in UTC"></div>
+        </div>
+        <div id="calSelected" class="cal-selection"></div>
+      </section>
 
       <!-- Primary canvas viewport: Hero 3D wavetable (stage mode) or 2D multi-ref wave (2D mode) -->
       <div class="stage-viewport" id="stageViewport">
@@ -320,7 +343,7 @@
       <dt>drag 3D</dt><dd>scrub WT POS in Rack, or smoothly orbit 3D perspective in Stage (dbl-click resets)</dd>
       <dt>wheel</dt><dd>travel one sample (Shift = a day, Ctrl/Cmd = zoom the span)</dd>
       <dt>/</dt><dd>search commits — enter steps matches, shift+enter steps back</dd>
-      <dt>D</dt><dd>toggle 3D / 2D modes</dd>
+      <dt>D</dt><dd>toggle 3D / calendar</dd>
       <dt>B</dt><dd>toggle the Git source tree sidebar</dd>
       <dt>← / →</dt><dd>older / newer by one sample</dd>
       <dt>Home / End</dt><dd>oldest / newest</dd>
@@ -359,7 +382,10 @@
       A <b>stage gesture</b> is the instrument's reading of a Git verb — a rehearsal you asked
       for, or a delta the live watcher observed — never a Git write.</p>
     <p>Real commit churn, merge cadence and agent activity from the frozen `.gitwave`
-      history drive every 3D wavetable slice, 2D register wave and tension vector.</p>
+      history drive every 3D wavetable slice, calendar day and tension vector.</p>
+    <p><b>Calendar</b> shows four weeks or a complete month in UTC. The trace shows hourly
+      churn. Counts include merges, line totals exclude them. Select a day to inspect
+      its commits or double-click for a diff. Page Up and Page Down move by month.</p>
     <h3>the data</h3>
     <p>The bundled history is a deterministic fictional repository, <b>Orbit Notes</b>:
       six refs, three releases, five pull requests and 46 agent-authored commits. The

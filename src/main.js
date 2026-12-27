@@ -42,10 +42,13 @@ import { defaultView, focusFirstMatch, transportStep, validateView } from "./cor
 import {
   loadAutosave,
   loadSeenSnapshot,
+  loadTheme,
+  saveTheme,
   saveAutosave,
   saveSeenSnapshot,
 } from "./state/autosave.ts";
 import { drawWave } from "./render/canvas.js";
+import { initCalendar, renderCalendar } from "./render/calendar.js";
 import {
   drawDepth,
   initDepthOrbit,
@@ -186,6 +189,8 @@ function previewSignature(decoded) {
 }
 
 function boot() {
+  ctx.register = params.get("register") === "1";
+  if (ctx.register) document.getElementById("mode2d").textContent = "2D";
   let storage = null;
   try { if (!fresh) storage = globalThis.localStorage; } catch { /* memory only */ }
   ctx.agent = oscillators.restore(storage);
@@ -207,6 +212,7 @@ function boot() {
   if (!usedLink && !fresh) {
     const saved = loadAutosave(model);
     if (saved) view = saved;
+    view.theme = loadTheme() ?? view.theme;
   }
 
   const override = {};
@@ -216,6 +222,7 @@ function boot() {
   if (params.has("tray")) override.tray = params.get("tray") !== "0";
   if (params.has("agents")) override.lens = { ...view.lens, agents: true };
   if (params.has("depth")) override.depth = params.get("depth") !== "0";
+  if (params.has("calendar") || ctx.register) override.depth = false;
   if (params.has("rack")) override.rack = params.get("rack") !== "0";
   /* A requested gesture is a stage event, so it opens the stage. */
   if (bootGesture) {
@@ -445,12 +452,48 @@ function updateMirrors() {
   if (node && state) node.textContent = JSON.stringify(state);
 }
 
+// Reproject the live table into a sheet without changing the saved Stage camera.
+function hingeCalendar(stage, entering, height) {
+  const canvas = document.createElement("canvas");
+  canvas.className = entering ? "calendar-hinge" : "calendar-hinge returning";
+  canvas.setAttribute("aria-hidden", "true");
+  canvas.style.height = height + "px";
+  stage.append(canvas);
+  const start = performance.now();
+  const expansion = stage.clientHeight / height - 1;
+  // Background tabs can suspend animation frames halfway through a transition.
+  const cleanup = setTimeout(() => canvas.remove(), 600);
+  function frame(now) {
+    if (!canvas.isConnected) {
+      clearTimeout(cleanup);
+      return;
+    }
+    const t = Math.min(1, Math.max(0, (now - start) / 520));
+    const phase = entering ? t : 1 - t;
+    const tilt = phase * phase * (3 - 2 * phase);
+    canvas.style.opacity = String(Math.min(1, (1 - phase) * 2.25));
+    drawDepth(false, { canvas, tilt });
+    canvas.style.transform = `scaleY(${1 + expansion * tilt})`;
+    if (t < 1) requestAnimationFrame(frame);
+    else {
+      clearTimeout(cleanup);
+      canvas.remove();
+    }
+  }
+  frame(start);
+}
+
+let previousTheme;
 function renderAll() {
+  if (!fresh && previousTheme && previousTheme !== ctx.view.theme && !ctx.tour.active) {
+    saveTheme(ctx.view.theme);
+  }
+  previousTheme = ctx.view.theme;
   const transportTick = ctx.isTransportTick;
   const mode = ctx.diffOpen
     ? "diff"
     : !ctx.view?.depth
-      ? "wave"
+      ? ctx.register ? "wave" : "calendar"
       : ctx.browserOpen
         ? "browser"
         : ctx.view.rack
@@ -460,6 +503,7 @@ function renderAll() {
   /* Fast path for high-frequency LFO transport steps: skip rebuilding static DOM panels */
   if (transportTick) {
     if (mode === "wave") drawWave();
+    if (mode === "calendar") renderCalendar();
     renderStrip();
     renderReadout();
     syncControls(true);
@@ -484,6 +528,8 @@ function renderAll() {
   if (workspace) workspace.dataset.tree = ctx.treeOpen ? "open" : "closed";
 
   const stage = document.getElementById("stage");
+  const previous = stage.dataset.mode;
+  const oldHeight = previous === "depth" && mode === "calendar" ? document.getElementById("stageViewport").offsetHeight : 0;
   if (stage) stage.dataset.mode = mode;
 
   const viewport = document.getElementById("stageViewport");
@@ -494,7 +540,8 @@ function renderAll() {
   const browser = document.getElementById("browser");
   const diffView = document.getElementById("diffView");
 
-  if (viewport) viewport.hidden = mode === "rack" || mode === "browser" || mode === "diff";
+  if (viewport) viewport.hidden = mode !== "wave" && mode !== "depth";
+  document.getElementById("calendar").hidden = mode !== "calendar";
   if (scope2dWrap) scope2dWrap.hidden = mode !== "depth";
   if (stageKnobs) stageKnobs.hidden = mode !== "depth";
   if (rackBar) rackBar.hidden = mode !== "rack";
@@ -514,7 +561,7 @@ function renderAll() {
   }
   const hint = document.getElementById("hint");
   if (hint) {
-    hint.hidden = mode === "diff";
+    hint.hidden = mode === "diff" || mode === "calendar";
     hint.textContent =
       mode === "rack"
         ? "drag wavetable to time-travel in sync · click slot for yellow 3D beacon · double-click slot for diff"
@@ -528,7 +575,7 @@ function renderAll() {
   renderStrip();
   drawTension();
   renderReadout();
-  renderLegend();
+  if (mode === "wave") renderLegend();
   renderTray();
   renderAgentPod();
   renderTourCard();
@@ -544,7 +591,15 @@ function renderAll() {
   else if (mode === "rack") renderRack();
   else if (mode === "browser") renderBrowserGrid();
   else if (mode === "depth") drawDepth(true);
+  else if (mode === "calendar") renderCalendar();
   else drawWave();
+  if (previous !== mode) {
+    stage.querySelector(".calendar-hinge")?.remove();
+    if (!staticMode && !ctx.reducedMotion && (oldHeight || viewport.offsetHeight) &&
+        ((previous === "depth" && mode === "calendar") || (previous === "calendar" && mode === "depth"))) {
+      hingeCalendar(stage, mode === "calendar", oldHeight || viewport.offsetHeight);
+    }
+  }
 
   syncControls(false);
   updateMirrors();
@@ -598,6 +653,7 @@ function runSelftest() {
 try {
   boot();
   initStrip();
+  initCalendar(params.get("calendar") === "month");
   initCanvasPointer();
   initDepthOrbit();
   initScope2d();

@@ -10,6 +10,47 @@ import {
   windowFor,
 } from "../src/core/samples.ts";
 import { loadDemo } from "./fixtures.ts";
+import { calendarDays, calendarRange, monthStart, utcDay } from "../src/core/calendar.ts";
+import { DAY } from "../src/core/samples.ts";
+
+test("calendar: four Monday-based weeks across years, Sunday inclusive", () => {
+  const anchor = Date.parse("2027-01-03T23:59:59Z");
+  const range = calendarRange(anchor, false);
+  assert.equal(range.from, Date.UTC(2026, 11, 7));
+  assert.equal(range.until, Date.UTC(2027, 0, 4));
+  assert.equal(range.rows, 4);
+  assert.equal(utcDay(anchor), range.until - DAY);
+  assert.equal(monthStart(anchor, -1), Date.UTC(2026, 11, 1));
+});
+
+test("calendar: whole months cover leap days and six-week grids", () => {
+  const feb = calendarRange(Date.UTC(2024, 1, 16), true);
+  assert.equal(feb.until - feb.from, 29 * DAY);
+  assert.equal(feb.start, Date.UTC(2024, 0, 29));
+  assert.equal(calendarRange(Date.UTC(2026, 10, 1), true).rows, 6);
+  assert.equal(calendarRange(Date.UTC(2021, 1, 1), true).rows, 4);
+});
+
+test("calendar: exact UTC boundaries, selected SHAs and merges without duplicated churn", () => {
+  const { model } = loadDemo();
+  const from = Date.UTC(2026, 9, 1);
+  const commits = [0, DAY - 1, DAY, 2 * DAY].map((offset, i) => ({
+    ...model.doc.commits[i], time: new Date(from + offset).toISOString(),
+    merge: i === 2, insertions: 12, deletions: 3,
+  }));
+  const sample = { ...model, doc: { ...model.doc, commits },
+    commitTimeMs: Float64Array.from(commits, c => Date.parse(c.time)) };
+  const all = calendarDays(sample, null, from, from + 2 * DAY);
+  assert.deepEqual([all.count, all.active, all.added, all.removed], [3, 2, 24, 6]);
+  assert.equal(all.days[0].hours[0], 15);
+  assert.equal(all.days[0].hours[23], 15);
+  assert.equal(all.days[1].merges, 1);
+  assert.equal(all.days[1].levels.every(level => level === 0), true);
+  assert.equal(calendarDays(sample, new Set(), from, from + DAY).count, 0);
+  const filtered = calendarDays(sample, new Set([commits[1].sha]), from, from + DAY);
+  assert.deepEqual(filtered.days[0].commits, [commits[1]]);
+  assert.equal(filtered.days[0].levels[23], levelOf(15, Math.max(15, model.doc.scale.churnCeiling)));
+});
 
 test("slots: levelOf is bounded, monotone and pinned at the ceiling", () => {
   assert.equal(levelOf(0, 46), 0);

@@ -8,7 +8,21 @@
 
 import { canonicalView } from "../core/share.ts";
 import { validateView } from "../core/view.ts";
-import type { Model, View } from "../core/types.ts";
+import type { Model, ThemeName, View } from "../core/types.ts";
+import { THEME_IDS } from "../core/theme.ts";
+
+const THEME_KEY = "gitwave:theme";
+
+export function loadTheme(): ThemeName | undefined {
+  try {
+    const value = storage()?.getItem(THEME_KEY);
+    return THEME_IDS.find(id => id === value);
+  } catch { return undefined; }
+}
+
+export function saveTheme(theme: ThemeName): void {
+  try { storage()?.setItem(THEME_KEY, theme); } catch { /* memory only */ }
+}
 
 const VIEW_KEY = (id: string) => `gitwave:view:${id}`;
 const SEEN_KEY = (id: string) => `gitwave:seen:${id}`;

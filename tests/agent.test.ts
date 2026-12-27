@@ -45,6 +45,7 @@ test("profiles: Astra recalls her own FM Glass signature without carrying privat
   bank.apply(original, { id: "astra", params: { modDepth: 0.95 } });
   const restored = new Oscillators().restore(store);
   assert.equal(restored.id, "astra");
+  assert.equal(restored.visible, true);
   assert.equal(restored.params.modDepth, 0.95);
   assert.equal(restored.liveConnected, false);
   assert.doesNotMatch(JSON.stringify([...store.data]), /private|liveConnected|activity|task/);

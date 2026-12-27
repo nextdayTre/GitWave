@@ -887,8 +887,8 @@ function paintWavetable3D(g, table, proj, P, opts) {
  * Anchored to the full repository history for the span; the glowing amber
  * playhead slice is directly coupled to the real Git read head (`view.end`).
  */
-export function drawDepth(forceScope = false) {
-  const canvas = document.getElementById("wave");
+export function drawDepth(forceScope = false, hinge = null) {
+  const canvas = hinge?.canvas ?? document.getElementById("wave");
   if (!canvas || !ctx.view || !ctx.model || !ctx.palette || !ctx.window || !ctx.metric) return;
   const { g, width: w, height: h } = fit(canvas);
   const P = ctx.palette;
@@ -913,8 +913,10 @@ export function drawDepth(forceScope = false) {
   );
 
   /* Smooth damped camera orbit */
-  ctx.camera.yaw += (ctx.camera.targetYaw - ctx.camera.yaw) * 0.14;
-  ctx.camera.pitch += (ctx.camera.targetPitch - ctx.camera.pitch) * 0.14;
+  if (!hinge) {
+    ctx.camera.yaw += (ctx.camera.targetYaw - ctx.camera.yaw) * 0.14;
+    ctx.camera.pitch += (ctx.camera.targetPitch - ctx.camera.pitch) * 0.14;
+  }
 
   const morph = ctx.morph ?? 0;
   const wtPos = liveWtPos();
@@ -942,11 +944,14 @@ export function drawDepth(forceScope = false) {
   g.fillRect(0, 0, w, h);
 
   const spread = 0.6 + sp.depth * 0.55;
-  const proj = makeProjector(w, h, ctx.camera.yaw, ctx.camera.pitch, {
-    xStretch: 1.24,
+  const tilt = hinge?.tilt ?? 0;
+  const yaw = ctx.camera.yaw * (1 - tilt);
+  const pitch = ctx.camera.pitch + (Math.PI / 2 - ctx.camera.pitch) * tilt;
+  const proj = makeProjector(w, h, yaw, pitch, {
+    xStretch: 1.24 + (w / h - 1.24) * tilt,
     zStretch: 0.92 * spread * (pose ? pose.spread : 1),
-    yStretch: 0.42,
-    fill: 0.45,
+    yStretch: 0.42 * (1 - tilt),
+    fill: 0.45 + 0.16 * tilt,
     centerYOffset: 0.02,
   });
 
@@ -1025,6 +1030,7 @@ export function drawDepth(forceScope = false) {
   });
 
   if (pose && pose.ghostGap <= 0) drawGhost();
+  if (hinge) return;
 
   /* Compute exact live Git totals for the current read-head window */
   let winCommits = 0;

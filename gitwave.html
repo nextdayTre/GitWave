@@ -4480,7 +4480,10 @@ var Oscillators = class {
 		this.store = store;
 		this.readBank();
 		const last = this.profiles.get(profileId(this.read(ACTIVE)[0]));
-		return last ? recallAgent(preset(last.id), last) : preset("antigravity");
+		return last ? {
+			...recallAgent(preset(last.id), last),
+			visible: true
+		} : preset("antigravity");
 	}
 	apply(current, patch) {
 		const id = profileId(patch.id);
@@ -4493,13 +4496,14 @@ var Oscillators = class {
 		});
 		if (!next.id) return next;
 		const profile = signatureOf$1(next);
-		if (JSON.stringify(profile) !== JSON.stringify(this.profiles.get(next.id))) {
+		const tuned = JSON.stringify(profile) !== JSON.stringify(this.profiles.get(next.id));
+		if (tuned) {
 			this.readBank();
 			this.profiles.set(next.id, profile);
 			this.write(BANK, [...this.profiles.values()]);
 			this.revision++;
 		}
-		if (id) this.write(ACTIVE, [id]);
+		if (id || tuned) this.write(ACTIVE, [next.id]);
 		return next;
 	}
 	openRepo(repoId) {
@@ -5242,9 +5246,9 @@ var TOUR_CHAPTERS = [
 	},
 	{
 		id: "register",
-		eyebrow: "06 / 07 · 2D REGISTER & PR TENSION",
-		title: "Warmth is reserved strictly for attention",
-		body: "Switch to 2D to read every branch as a bounded monotone wave on the same 32-slot timeline. Cool hues are identity; amber signals open pull requests; coral warns when work goes stale past 14 days or hits a conflict.",
+		eyebrow: "06 / 07 · CALENDAR & PR TENSION",
+		title: "Find a day and open its changes",
+		body: "Calendar groups the work into UTC days. Read the hourly trace, choose a day to inspect its commits or switch to Month to browse a complete month. The tension pad below tracks open pull requests.",
 		tip: "Click the Tension Pad (or press P) to inspect every open pull request",
 		durationMs: 7400,
 		ui: { mode: "2d" },
@@ -5335,6 +5339,7 @@ var ctx = {
 	isTransportTick: false,
 	rackSync: true,
 	browserOpen: false,
+	register: false,
 	diffOpen: false,
 	diffTarget: "commit",
 	diffFile: null,
@@ -5560,7 +5565,7 @@ function recompute() {
 	const metricColor = active ? ctx.palette?.identity[active.colorKey] ?? ctx.palette?.ok ?? "#34d399" : ctx.palette?.ok ?? "#34d399";
 	const metricLabel = active ? active.name : search.query ? `search “${search.query}”` : "all commits";
 	const waves = [];
-	if (!view.depth) {
+	if (!view.depth && ctx.register) {
 		for (const id of view.refs) {
 			const ref = model.refsById.get(id);
 			if (!ref) continue;
@@ -8825,6 +8830,68 @@ function renderStageCaption(pose = currentGesturePose()) {
 	const readout = el("stageCaptionPct");
 	if (readout && readout.textContent !== `${pct}%`) readout.textContent = `${pct}%`;
 }
+// src/core/calendar.ts
+/** UTC calendar buckets are independent of the transport's 32 equal slots. */
+var utcDay = (ms) => Math.floor(ms / DAY) * DAY;
+var monday = (ms) => utcDay(ms) - (new Date(ms).getUTCDay() + 6) % 7 * DAY;
+function monthStart(ms, delta = 0) {
+	const date = new Date(ms);
+	return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + delta, 1);
+}
+function calendarRange(anchor, month) {
+	const from = month ? monthStart(anchor) : monday(anchor) - 21 * DAY;
+	const until = month ? monthStart(anchor, 1) : from + 28 * DAY;
+	const start = monday(from);
+	return {
+		start,
+		from,
+		until,
+		rows: Math.ceil((until - start) / (7 * DAY))
+	};
+}
+function calendarDays(model, shas, from, until) {
+	const days = Array.from({ length: (until - from) / DAY }, (_, i) => ({
+		ms: from + i * DAY,
+		commits: [],
+		added: 0,
+		removed: 0,
+		merges: 0,
+		hours: Array(24).fill(0)
+	}));
+	let count = 0, active = 0, added = 0, removed = 0;
+	let ceiling = model.doc.scale.churnCeiling;
+	for (let i = 0; i < model.doc.commits.length; i++) {
+		const t = model.commitTimeMs[i];
+		if (t >= until) break;
+		const commit = model.doc.commits[i];
+		if (t < from || shas && !shas.has(commit.sha)) continue;
+		const day = days[Math.floor((t - from) / DAY)];
+		if (!day.commits.length) active++;
+		day.commits.push(commit);
+		count++;
+		if (commit.merge) {
+			day.merges++;
+			continue;
+		}
+		day.added += commit.insertions;
+		day.removed += commit.deletions;
+		added += commit.insertions;
+		removed += commit.deletions;
+		const hour = Math.floor((t - day.ms) / (DAY / 24));
+		day.hours[hour] += commit.insertions + commit.deletions;
+		ceiling = Math.max(ceiling, day.hours[hour]);
+	}
+	return {
+		count,
+		active,
+		added,
+		removed,
+		days: days.map((day) => ({
+			...day,
+			levels: day.hours.map((value) => levelOf(value, ceiling))
+		}))
+	};
+}
 // src/core/mermaid.ts
 var MAX_NODES = 80;
 var MAX_EDGES = 160;
@@ -11542,7 +11609,7 @@ function renderWorkingTreeDiffView(host) {
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
-	backBtn.textContent = ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : "← back to 2D";
+	backBtn.textContent = ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : ctx.register ? "← back to 2D" : "← back to calendar";
 	backBtn.title = "Return to wavetable view (Esc)";
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
@@ -11699,7 +11766,7 @@ function renderFilePreviewView(host) {
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
-	backBtn.textContent = ctx.browserOpen ? "← back to browser" : ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : "← back to 2D";
+	backBtn.textContent = ctx.browserOpen ? "← back to browser" : ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : ctx.register ? "← back to 2D" : "← back to calendar";
 	backBtn.title = "Return without changing Rack oscillators (Esc)";
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
@@ -11974,16 +12041,17 @@ function renderDiffView() {
 			activeSlot = ctx.slots[slotIndex] ?? null;
 		}
 	}
-	const slotCommits = activeSlot && activeSlot.commits.length ? [...activeSlot.commits].reverse() : commit ? [commit] : [];
+	const day = commit && !ctx.view.depth && !ctx.register ? utcDay(Date.parse(commit.time)) : null;
+	const slotCommits = day !== null ? calendarDays(ctx.model, ctx.search.shas, day, day + DAY).days[0].commits.reverse() : activeSlot && activeSlot.commits.length ? [...activeSlot.commits].reverse() : commit ? [commit] : [];
 	const bar = el$1("header", "diff-bar");
 	const backBtn = document.createElement("button");
 	backBtn.type = "button";
 	backBtn.className = "op op-xs diff-back-btn";
-	backBtn.textContent = ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : "← back to 2D";
+	backBtn.textContent = ctx.view.depth ? ctx.view.rack ? "← back to rack" : "← back to stage" : ctx.register ? "← back to 2D" : "← back to calendar";
 	backBtn.title = "Return to wavetable view (Esc)";
 	backBtn.addEventListener("click", closeDiffView);
 	bar.appendChild(backBtn);
-	const crumbText = activeSlot && slotIndex >= 0 ? `SLOT ${slotIndex + 1}/32 · ${dateMedium(activeSlot.startMs)} – ${dateMedium(activeSlot.endMs)} · ${activeSlot.count} commit${activeSlot.count === 1 ? "" : "s"}` : commit ? `COMMIT ${shortSha(commit.sha, 7)}` : "NO COMMIT SELECTED";
+	const crumbText = day !== null ? `${dateFull(day)} UTC · ${slotCommits.length} commit${slotCommits.length === 1 ? "" : "s"}` : activeSlot && slotIndex >= 0 ? `SLOT ${slotIndex + 1}/32 · ${dateMedium(activeSlot.startMs)} – ${dateMedium(activeSlot.endMs)} · ${activeSlot.count} commit${activeSlot.count === 1 ? "" : "s"}` : commit ? `COMMIT ${shortSha(commit.sha, 7)}` : "NO COMMIT SELECTED";
 	bar.appendChild(el$1("span", "diff-crumb", crumbText));
 	const nav = el$1("div", "diff-nav");
 	const idxInWin = commit ? winCommits.findIndex((c) => c.sha === commit.sha) : -1;
@@ -12042,7 +12110,7 @@ function renderDiffView() {
 	const body = el$1("div", "diff-body");
 	const sidebar = el$1("aside", "diff-sidebar");
 	const secCommits = el$1("div", "diff-side-sec");
-	secCommits.appendChild(el$1("div", "diff-side-head", `COMMITS IN SLICE (${slotCommits.length})`));
+	secCommits.appendChild(el$1("div", "diff-side-head", `COMMITS IN ${day !== null ? "DAY" : "SLICE"} (${slotCommits.length})`));
 	const cList = el$1("div", "diff-commit-list");
 	for (const item of slotCommits) {
 		const row = document.createElement("button");
@@ -12925,8 +12993,8 @@ function paintWavetable3D(g, table, proj, P, opts) {
 * Anchored to the full repository history for the span; the glowing amber
 * playhead slice is directly coupled to the real Git read head (`view.end`).
 */
-function drawDepth(forceScope = false) {
-	const canvas = document.getElementById("wave");
+function drawDepth(forceScope = false, hinge = null) {
+	const canvas = hinge?.canvas ?? document.getElementById("wave");
 	if (!canvas || !ctx.view || !ctx.model || !ctx.palette || !ctx.window || !ctx.metric) return;
 	const { g, width: w, height: h } = fit$2(canvas);
 	const P = ctx.palette;
@@ -12938,8 +13006,10 @@ function drawDepth(forceScope = false) {
 	const sp = ctx.stageParams;
 	const pose = currentGesturePose();
 	const table = getCachedTable(model, view, shas, stableCeiling, 56, 112, sp.smooth, ctx.view.query || ctx.metric.label, true);
-	ctx.camera.yaw += (ctx.camera.targetYaw - ctx.camera.yaw) * .14;
-	ctx.camera.pitch += (ctx.camera.targetPitch - ctx.camera.pitch) * .14;
+	if (!hinge) {
+		ctx.camera.yaw += (ctx.camera.targetYaw - ctx.camera.yaw) * .14;
+		ctx.camera.pitch += (ctx.camera.targetPitch - ctx.camera.pitch) * .14;
+	}
 	const morph = ctx.morph ?? 0;
 	const wtPos = liveWtPos();
 	const playheadZ = clamp(1 - wtPos + (pose ? pose.drive : 0), 0, 1);
@@ -12954,11 +13024,12 @@ function drawDepth(forceScope = false) {
 	g.fillStyle = glow;
 	g.fillRect(0, 0, w, h);
 	const spread = .6 + sp.depth * .55;
-	const proj = makeProjector(w, h, ctx.camera.yaw, ctx.camera.pitch, {
-		xStretch: 1.24,
+	const tilt = hinge?.tilt ?? 0;
+	const proj = makeProjector(w, h, ctx.camera.yaw * (1 - tilt), ctx.camera.pitch + (Math.PI / 2 - ctx.camera.pitch) * tilt, {
+		xStretch: 1.24 + (w / h - 1.24) * tilt,
 		zStretch: .92 * spread * (pose ? pose.spread : 1),
-		yStretch: .42,
-		fill: .45,
+		yStretch: .42 * (1 - tilt),
+		fill: .45 + .16 * tilt,
 		centerYOffset: .02
 	});
 	drawWireCage(g, proj, P, frontColor, 1);
@@ -13019,6 +13090,7 @@ function drawDepth(forceScope = false) {
 		markerOwned: true
 	});
 	if (pose && pose.ghostGap <= 0) drawGhost();
+	if (hinge) return;
 	let winCommits = 0;
 	let winChurn = 0;
 	for (const s of ctx.slots) {
@@ -17076,11 +17148,15 @@ function toggleTree() {
 function setUiMode(mode) {
 	if (!ctx.view || !ctx.model) return;
 	ctx.diffOpen = false;
-	if (mode === "2d") {
+	if (mode === "2d" || mode === "calendar") {
 		ctx.browserOpen = false;
 		setView({
 			...ctx.view,
-			depth: false
+			depth: false,
+			motion: {
+				...ctx.view.motion,
+				playing: false
+			}
 		});
 		return;
 	}
@@ -17236,20 +17312,7 @@ function togglePlay() {
 }
 function toggleDepth() {
 	if (!ctx.view || !ctx.model) return;
-	const depth = !ctx.view.depth;
-	let next = {
-		...ctx.view,
-		depth
-	};
-	if (depth) {
-		next = {
-			...next,
-			rack: true
-		};
-		if (next.span === "all") next = setSpan(ctx.model, next, "90d");
-	}
-	setView(next);
-	if (depth) startDepthScan();
+	setUiMode(ctx.view.depth ? "2d" : ctx.view.rack ? "rack" : "stage");
 }
 function splitOpen(by) {
 	if (!ctx.model || !ctx.view) return;
@@ -17274,18 +17337,18 @@ function stepSearch(direction) {
 	ctx.matchIndex = next;
 	setView(focusCommitView(ctx.model, ctx.view, ctx.search.matches[next]));
 }
-function $(id) {
+function $$1(id) {
 	return document.getElementById(id);
 }
 function closeThemeMenu() {
-	const menu = $("themeMenu");
-	const button = $("themeBtn");
+	const menu = $$1("themeMenu");
+	const button = $$1("themeBtn");
 	if (menu) menu.hidden = true;
 	if (button) button.setAttribute("aria-expanded", "false");
 }
 function toggleThemeMenu() {
-	const menu = $("themeMenu");
-	const button = $("themeBtn");
+	const menu = $$1("themeMenu");
+	const button = $$1("themeBtn");
 	if (!menu || !button) return;
 	const next = menu.hidden;
 	menu.hidden = !next;
@@ -17296,7 +17359,7 @@ function toggleThemeMenu() {
 	}
 }
 function buildThemeMenu() {
-	const menu = $("themeMenu");
+	const menu = $$1("themeMenu");
 	if (!menu) return;
 	clear(menu);
 	for (const theme of THEME_LIST) {
@@ -17466,7 +17529,7 @@ async function openFile(file) {
 }
 function initControls() {
 	if (!ctx.model || !ctx.view) return;
-	const version = $("version");
+	const version = $$1("version");
 	if (version instanceof HTMLInputElement) {
 		version.addEventListener("input", () => {
 			if (!ctx.model || !ctx.view) return;
@@ -17481,21 +17544,21 @@ function initControls() {
 			setView(jumpToStop(ctx.model, ctx.view, next));
 		}, { passive: false });
 	}
-	const span = $("spanSelect");
+	const span = $$1("spanSelect");
 	if (span instanceof HTMLSelectElement) span.addEventListener("change", () => {
 		if (!ctx.model || !ctx.view) return;
 		setView(setSpan(ctx.model, ctx.view, span.value));
 	});
-	$("prevBtn")?.addEventListener("click", () => {
+	$$1("prevBtn")?.addEventListener("click", () => {
 		if (ctx.model && ctx.view) setView(nudgeEnd(ctx.model, ctx.view, -1));
 	});
-	$("nextBtn")?.addEventListener("click", () => {
+	$$1("nextBtn")?.addEventListener("click", () => {
 		if (ctx.model && ctx.view) setView(nudgeEnd(ctx.model, ctx.view, 1));
 	});
-	$("nowBtn")?.addEventListener("click", () => {
+	$$1("nowBtn")?.addEventListener("click", () => {
 		if (ctx.model && ctx.view) setView(nowView(ctx.model, ctx.view));
 	});
-	const refSelect = $("refSelect");
+	const refSelect = $$1("refSelect");
 	if (refSelect instanceof HTMLSelectElement) refSelect.addEventListener("change", () => {
 		if (!ctx.model || !ctx.view) return;
 		const ref = ctx.model.refsById.get(refSelect.value);
@@ -17506,23 +17569,23 @@ function initControls() {
 		["lensAge", "age"],
 		["lensAgents", "agents"],
 		["lensPrs", "prs"]
-	]) $(id)?.addEventListener("click", () => {
+	]) $$1(id)?.addEventListener("click", () => {
 		if (ctx.view) setView(toggleLens(ctx.view, key));
 	});
-	$("modeRack")?.addEventListener("click", () => setUiMode("rack"));
-	$("modeStage")?.addEventListener("click", () => setUiMode("stage"));
-	$("modeBrowser")?.addEventListener("click", () => setUiMode("browser"));
-	$("mode2d")?.addEventListener("click", () => setUiMode("2d"));
-	$("treeToggle")?.addEventListener("click", toggleTree);
-	$("treeBrowserBtn")?.addEventListener("click", () => setUiMode("browser"));
-	$("backBtn")?.addEventListener("click", () => {
+	$$1("modeRack")?.addEventListener("click", () => setUiMode("rack"));
+	$$1("modeStage")?.addEventListener("click", () => setUiMode("stage"));
+	$$1("modeBrowser")?.addEventListener("click", () => setUiMode("browser"));
+	$$1("mode2d")?.addEventListener("click", () => setUiMode("2d"));
+	$$1("treeToggle")?.addEventListener("click", toggleTree);
+	$$1("treeBrowserBtn")?.addEventListener("click", () => setUiMode("browser"));
+	$$1("backBtn")?.addEventListener("click", () => {
 		ctx.browserOpen = false;
 		if (ctx.view) setView(showRack(ctx.view));
 	});
-	$("splitAuthor")?.addEventListener("click", () => splitOpen("author"));
-	$("splitRef")?.addEventListener("click", () => splitOpen("ref"));
+	$$1("splitAuthor")?.addEventListener("click", () => splitOpen("author"));
+	$$1("splitRef")?.addEventListener("click", () => splitOpen("ref"));
 	initStageKnobs();
-	const find = $("findInput");
+	const find = $$1("findInput");
 	if (find instanceof HTMLInputElement) {
 		let timer = 0;
 		find.addEventListener("input", () => {
@@ -17570,8 +17633,8 @@ function initControls() {
 			}
 		});
 	}
-	$("lfoBtn")?.addEventListener("click", togglePlay);
-	const mode = $("modeSelect");
+	$$1("lfoBtn")?.addEventListener("click", togglePlay);
+	const mode = $$1("modeSelect");
 	if (mode instanceof HTMLSelectElement) mode.addEventListener("change", () => {
 		if (!ctx.view) return;
 		setView({
@@ -17582,7 +17645,7 @@ function initControls() {
 			}
 		});
 	});
-	const rate = $("rateSelect");
+	const rate = $$1("rateSelect");
 	if (rate instanceof HTMLSelectElement) rate.addEventListener("change", () => {
 		if (!ctx.view) return;
 		setView({
@@ -17593,16 +17656,16 @@ function initControls() {
 			}
 		});
 	});
-	$("themeBtn")?.addEventListener("click", (event) => {
+	$$1("themeBtn")?.addEventListener("click", (event) => {
 		event.stopPropagation();
 		toggleThemeMenu();
 	});
 	buildThemeMenu();
-	$("demoBtn")?.addEventListener("click", reloadDemo);
-	$("saveBtn")?.addEventListener("click", saveDocument);
-	$("linkBtn")?.addEventListener("click", copyLink);
-	const input = $("openFile");
-	$("openBtn")?.addEventListener("click", () => {
+	$$1("demoBtn")?.addEventListener("click", reloadDemo);
+	$$1("saveBtn")?.addEventListener("click", saveDocument);
+	$$1("linkBtn")?.addEventListener("click", copyLink);
+	const input = $$1("openFile");
+	$$1("openBtn")?.addEventListener("click", () => {
 		if (input instanceof HTMLInputElement) input.click();
 	});
 	if (input instanceof HTMLInputElement) input.addEventListener("change", () => {
@@ -17611,7 +17674,7 @@ function initControls() {
 		input.value = "";
 	});
 	let dragDepth = 0;
-	const veil = $("dropVeil");
+	const veil = $$1("dropVeil");
 	const isFileDrag = (e) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
 	window.addEventListener("dragenter", (e) => {
 		if (!isFileDrag(e)) return;
@@ -17638,8 +17701,8 @@ function initControls() {
 		if (file) openFile(file);
 	});
 	document.addEventListener("click", (event) => {
-		const menu = $("themeMenu");
-		const button = $("themeBtn");
+		const menu = $$1("themeMenu");
+		const button = $$1("themeBtn");
 		if (!menu || menu.hidden) return;
 		if (event.target instanceof Node && (menu.contains(event.target) || button instanceof Node && button.contains(event.target))) return;
 		closeThemeMenu();
@@ -17649,8 +17712,8 @@ function syncControls(transportOnly = false) {
 	if (!ctx.model || !ctx.view) return;
 	const stops = stopsFor(ctx.model);
 	const index = activeStopIndex(ctx.model, ctx.view);
-	const version = $("version");
-	const versionOut = $("versionOut");
+	const version = $$1("version");
+	const versionOut = $$1("versionOut");
 	if (version instanceof HTMLInputElement) {
 		const maxStr = String(Math.max(0, stops.length - 1));
 		const idxStr = String(index);
@@ -17662,14 +17725,14 @@ function syncControls(transportOnly = false) {
 		const label = stop ? `${stop.label} · ${dateFull(stop.timeMs)}` : "—";
 		if (versionOut.textContent !== label) versionOut.textContent = label;
 	}
-	$("lfoBtn")?.setAttribute("aria-pressed", ctx.view.motion.playing ? "true" : "false");
+	$$1("lfoBtn")?.setAttribute("aria-pressed", ctx.view.motion.playing ? "true" : "false");
 	if (transportOnly) {
 		if (stageKnobRefs && ctx.palette) syncStageKnobsLive();
 		return;
 	}
-	const span = $("spanSelect");
+	const span = $$1("spanSelect");
 	if (span instanceof HTMLSelectElement) span.value = ctx.view.span;
-	const refSelect = $("refSelect");
+	const refSelect = $$1("refSelect");
 	if (refSelect instanceof HTMLSelectElement) {
 		const wanted = ctx.view.focusRef;
 		const current = Array.from(refSelect.options).map((option) => option.value);
@@ -17689,21 +17752,21 @@ function syncControls(transportOnly = false) {
 		["lensAge", ctx.view.lens.age],
 		["lensAgents", ctx.view.lens.agents],
 		["lensPrs", ctx.view.lens.prs]
-	]) $(id)?.setAttribute("aria-pressed", value ? "true" : "false");
-	const mode = $("modeSelect");
+	]) $$1(id)?.setAttribute("aria-pressed", value ? "true" : "false");
+	const mode = $$1("modeSelect");
 	if (mode instanceof HTMLSelectElement) mode.value = ctx.view.motion.mode;
-	const rate = $("rateSelect");
+	const rate = $$1("rateSelect");
 	if (rate instanceof HTMLSelectElement) rate.value = String(ctx.view.motion.rate);
 	const activeMode = !ctx.view.depth ? "2d" : ctx.browserOpen ? "browser" : ctx.view.rack ? "rack" : "stage";
-	$("modeRack")?.setAttribute("aria-pressed", activeMode === "rack" ? "true" : "false");
-	$("modeStage")?.setAttribute("aria-pressed", activeMode === "stage" ? "true" : "false");
-	$("modeBrowser")?.setAttribute("aria-pressed", activeMode === "browser" ? "true" : "false");
-	$("mode2d")?.setAttribute("aria-pressed", activeMode === "2d" ? "true" : "false");
-	$("treeToggle")?.setAttribute("aria-pressed", ctx.treeOpen ? "true" : "false");
+	$$1("modeRack")?.setAttribute("aria-pressed", activeMode === "rack" ? "true" : "false");
+	$$1("modeStage")?.setAttribute("aria-pressed", activeMode === "stage" ? "true" : "false");
+	$$1("modeBrowser")?.setAttribute("aria-pressed", activeMode === "browser" ? "true" : "false");
+	$$1("mode2d")?.setAttribute("aria-pressed", activeMode === "2d" ? "true" : "false");
+	$$1("treeToggle")?.setAttribute("aria-pressed", ctx.treeOpen ? "true" : "false");
 	const themeDef = THEMES[ctx.view.theme];
-	const themeLabel = $("themeLabel");
+	const themeLabel = $$1("themeLabel");
 	if (themeLabel && themeDef) themeLabel.textContent = themeDef.label;
-	const themeDot = $("themeDot");
+	const themeDot = $$1("themeDot");
 	if (themeDot && themeDef) themeDot.style.setProperty("--dot", themeDef.tokens.ok);
 	if (stageKnobRefs && ctx.palette) {
 		const accent = ctx.metric?.color ?? ctx.palette.ok;
@@ -17713,16 +17776,16 @@ function syncControls(transportOnly = false) {
 		syncStageKnobsLive();
 	}
 	renderPrQueue();
-	const find = $("findInput");
+	const find = $$1("findInput");
 	if (find instanceof HTMLInputElement && find.value !== ctx.view.query) find.value = ctx.view.query;
-	const findCount = $("findCount");
+	const findCount = $$1("findCount");
 	if (findCount) {
 		if (!ctx.view.query) findCount.textContent = "";
 		else if (!ctx.search.count) findCount.textContent = "no matches";
 		else if (ctx.matchIndex < 0) findCount.textContent = `${ctx.search.count} match${ctx.search.count === 1 ? "" : "es"}`;
 		else findCount.textContent = `${ctx.matchIndex + 1}/${ctx.search.count}`;
 	}
-	const menu = $("themeMenu");
+	const menu = $$1("themeMenu");
 	if (menu) {
 		for (const option of menu.querySelectorAll(".theme-option")) if (option instanceof HTMLElement) option.setAttribute("aria-checked", option.dataset.theme === ctx.view.theme ? "true" : "false");
 	}
@@ -17768,6 +17831,7 @@ var VALID_MODES = /* @__PURE__ */ new Set([
 	"rack",
 	"stage",
 	"browser",
+	"calendar",
 	"2d",
 	"diff"
 ]);
@@ -17880,7 +17944,7 @@ function createBridge() {
 		setMode(mode) {
 			if (!ctx.model || !ctx.view) return fail("NOT_READY", "no repository loaded");
 			const m = String(mode ?? "").toLowerCase();
-			if (!VALID_MODES.has(m)) return fail("INVALID_MODE", `mode must be one of: rack, stage, browser, 2d, diff`);
+			if (!VALID_MODES.has(m)) return fail("INVALID_MODE", `mode must be one of: rack, stage, browser, calendar, 2d, diff`);
 			if (m === "diff") openDiffView(ctx.focusCommit ?? null);
 			else {
 				closeDiffView();
@@ -18370,6 +18434,20 @@ function installBridge() {
 * previous snapshot time is kept so a freshly loaded document can say how many
 * commits landed since the last visit.
 */
+var THEME_KEY = "gitwave:theme";
+function loadTheme() {
+	try {
+		const value = storage()?.getItem(THEME_KEY);
+		return THEME_IDS.find((id) => id === value);
+	} catch {
+		return;
+	}
+}
+function saveTheme(theme) {
+	try {
+		storage()?.setItem(THEME_KEY, theme);
+	} catch {}
+}
 var VIEW_KEY = (id) => `gitwave:view:${id}`;
 var SEEN_KEY = (id) => `gitwave:seen:${id}`;
 function storage() {
@@ -18744,6 +18822,245 @@ function drawPrRing(g, pr, x, top, bottom, P, view, width, yOverride) {
 		g.fillText(`#${pr.pr.number}`, x + radius + 4, entryY);
 	}
 	g.restore();
+}
+// src/render/calendar.js
+var $ = (id) => document.getElementById(id);
+var months = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December"
+];
+var countText = (n) => n === 1 ? "1 commit" : `${n} commits`;
+var year = (ms) => new Date(ms).getUTCFullYear();
+var hourTicks = Array.from({ length: 24 }, (_, i) => i);
+var month = false;
+var anchor;
+var selected;
+var lastModel;
+var lastEnd;
+var lastFocus;
+var lastQuery;
+var gridKey = "";
+var days = [];
+function trace(day) {
+	const canvas = el$1("canvas", "cal-trace");
+	canvas.width = 360;
+	canvas.height = 80;
+	canvas.setAttribute("aria-hidden", "true");
+	const g = canvas.getContext("2d");
+	const curve = buildSpline(hourTicks, day.levels);
+	const color = ctx.palette.ok;
+	const fill = g.createLinearGradient(0, 0, 0, 80);
+	fill.addColorStop(0, rgba(color, .34));
+	fill.addColorStop(1, rgba(color, .02));
+	g.beginPath();
+	for (let i = 0; i <= 184; i++) g.lineTo(360 * i / 184, 74 - evalSpline(curve, i / 8) * 4.5);
+	g.strokeStyle = color;
+	g.lineWidth = 3;
+	g.lineJoin = "round";
+	g.stroke();
+	g.lineTo(360, 80);
+	g.lineTo(0, 80);
+	g.fillStyle = fill;
+	g.fill();
+	return canvas;
+}
+function changeDay(day, inspect = false) {
+	selected = day.ms;
+	const commit = day.commits.find((c) => c.sha === ctx.view.focusSha) ?? day.commits.at(-1);
+	if (!commit) {
+		renderCalendar();
+		return;
+	}
+	if (inspect) openDiffView(commit);
+	else {
+		if (ctx.search.shas) ctx.matchIndex = ctx.search.matches.indexOf(commit);
+		setView(focusCommitView(ctx.model, {
+			...ctx.view,
+			motion: {
+				...ctx.view.motion,
+				playing: false
+			}
+		}, commit));
+	}
+}
+function dayButton(day) {
+	const date = new Date(day.ms);
+	const n = day.commits.length;
+	const button = el$1("button", "cal-day");
+	button.type = "button";
+	button.dataset.date = dateFull(day.ms);
+	button.disabled = day.ms > ctx.model.snapshotMs || day.ms + 864e5 <= ctx.model.startMs;
+	const number = el$1("span", "cal-number", date.getUTCDate() === 1 ? dateMedium(day.ms) : String(date.getUTCDate()));
+	button.append(number);
+	if (day.ms === utcDay(ctx.model.snapshotMs)) {
+		number.classList.add("is-snapshot");
+		number.title = "Repository snapshot";
+	}
+	let label = `${dateFull(day.ms)} UTC · ${button.disabled ? "outside snapshot" : countText(n)}`;
+	if (n) {
+		button.classList.add("has-work");
+		const stats = el$1("span", "cal-stats");
+		stats.append(el$1("span", "cal-plus", "+" + day.added), el$1("span", "", "−" + day.removed));
+		label += ` · +${day.added} −${day.removed} · ${day.merges} merges`;
+		const profiles = /* @__PURE__ */ new Map();
+		for (const c of day.commits) {
+			const credits = oscillators.forCommit(c);
+			for (const p of credits) profiles.set(p.id, p);
+			if (c.author.kind === "agent" && !credits.length) {
+				const name = c.agent?.model ?? c.author.name;
+				profiles.set("author:" + name, {
+					name,
+					colorToken: "agent"
+				});
+			}
+		}
+		const marks = el$1("span", "cal-marks");
+		for (const p of profiles.values()) {
+			label += " · " + p.name;
+			if (marks.childElementCount >= 3) continue;
+			const mark = el$1("span", "", "◈");
+			mark.style.color = signatureColor(p);
+			marks.append(mark);
+		}
+		stats.append(marks);
+		button.append(el$1("span", "cal-count", countText(n)), trace(day), stats);
+	}
+	button.title = label;
+	button.setAttribute("aria-label", label);
+	button.addEventListener("click", () => changeDay(day));
+	button.addEventListener("dblclick", () => changeDay(day, true));
+	return button;
+}
+function showSelection() {
+	const host = $("calSelected");
+	const day = days.find((d) => d.ms === selected);
+	host.replaceChildren();
+	if (!day) {
+		host.textContent = "Select a day to inspect commits";
+		return;
+	}
+	host.append(el$1("strong", "", dateMedium(day.ms)));
+	const commit = day.commits.find((c) => c.sha === ctx.view.focusSha) ?? day.commits.at(-1);
+	if (!commit) {
+		host.append(el$1("span", "", ctx.search.query ? "No matching commits" : "No commits"));
+		return;
+	}
+	const subject = el$1("span", "cal-subject", commit.subject);
+	subject.title = commit.subject;
+	const open = el$1("button", "op", day.commits.length > 1 ? `View ${day.commits.length} commits ↗` : "View diff ↗");
+	open.type = "button";
+	open.addEventListener("click", () => changeDay(day, true));
+	host.append(el$1("code", "", shortSha(commit.sha)), subject, open);
+}
+function page(delta, byMonth = month) {
+	const next = byMonth ? monthStart(anchor, delta) : anchor + delta * 7 * DAY;
+	const range = calendarRange(next, byMonth);
+	if (range.from > ctx.model.snapshotMs || range.until <= ctx.model.startMs) return;
+	anchor = next;
+	month = byMonth;
+	renderCalendar();
+}
+function initCalendar(initialMonth = false) {
+	month = initialMonth;
+	$("calPrev").onclick = () => page(-1);
+	$("calNext").onclick = () => page(1);
+	$("calNow").onclick = () => {
+		anchor = ctx.model.snapshotMs;
+		selected = utcDay(anchor);
+		renderCalendar();
+	};
+	$("calWeeks").onclick = () => {
+		if (!month) return;
+		const range = calendarRange(anchor, true);
+		anchor = selected >= range.from && selected < range.until ? selected : Math.min(range.until - 1, ctx.model.snapshotMs);
+		month = false;
+		renderCalendar();
+	};
+	$("calMonth").onclick = () => page(0, true);
+	$("calendar").addEventListener("keydown", (e) => {
+		const step = {
+			ArrowLeft: -1,
+			ArrowRight: 1,
+			ArrowUp: -7,
+			ArrowDown: 7
+		}[e.key];
+		if (e.key === "PageUp" || e.key === "PageDown") {
+			page(e.key === "PageUp" ? -1 : 1, true);
+			$("calDays").querySelector("button:not(:disabled)")?.focus();
+		} else if (step && e.target.matches(".cal-day")) {
+			const next = Date.parse(e.target.dataset.date) + step * DAY;
+			if (next >= utcDay(ctx.model.startMs) && next <= ctx.model.snapshotMs) {
+				if (!days.some((d) => d.ms === next)) page(Math.sign(step));
+				$("calDays").querySelector(`[data-date="${dateFull(next)}"]`)?.focus();
+			}
+		} else return;
+		e.preventDefault();
+		e.stopPropagation();
+	});
+}
+function renderCalendar() {
+	const { model, view, search, focusCommit, window: win } = ctx;
+	const focus = focusCommit && (!search.shas || search.shas.has(focusCommit.sha)) ? utcDay(model.commitTimeBySha.get(focusCommit.sha)) : null;
+	if (model !== lastModel || view.query !== lastQuery) {
+		anchor = view.query && focus !== null ? focus : win.endMs;
+		selected = focus ?? utcDay(anchor);
+		gridKey = "";
+	} else if (focus !== lastFocus && focus !== null) {
+		selected = focus;
+		const range = calendarRange(anchor, month);
+		if (focus < range.from || focus >= range.until) anchor = focus;
+	} else if (win.endMs !== lastEnd) {
+		anchor = win.endMs;
+		selected = utcDay(anchor);
+	}
+	lastModel = model;
+	lastEnd = win.endMs;
+	lastFocus = focus;
+	lastQuery = view.query;
+	const { from, until, start, rows } = calendarRange(anchor, month);
+	const key = [
+		from,
+		until,
+		month,
+		view.theme,
+		oscillators.revision
+	].join("|");
+	const grid = $("calDays");
+	if (key !== gridKey) {
+		gridKey = key;
+		const data = calendarDays(model, search.shas, from, until);
+		days = data.days;
+		const end = until - DAY;
+		$("calRange").textContent = month ? months[new Date(from).getUTCMonth()] + " " + year(from) : dateMedium(from) + (year(from) !== year(end) ? ", " + year(from) : "") + " – " + dateMedium(end) + ", " + year(end);
+		$("calSummary").textContent = `${countText(data.count)} · ${data.active} active ${data.active === 1 ? "day" : "days"} · +${data.added} −${data.removed} · UTC`;
+		$("calSummary").title = "Hourly churn from 00:00 to 23:59 UTC. Line totals exclude merges.";
+		$("calWeeks").setAttribute("aria-pressed", String(!month));
+		$("calMonth").setAttribute("aria-pressed", String(month));
+		for (const [id, dir] of [["calPrev", -1], ["calNext", 1]]) {
+			const btn = $(id);
+			btn.disabled = dir < 0 ? from <= model.startMs : until > model.snapshotMs;
+			btn.title = (dir < 0 ? "Previous " : "Next ") + (month ? "month" : "week");
+			btn.setAttribute("aria-label", btn.title);
+		}
+		grid.style.setProperty("--rows", rows);
+		grid.classList.toggle("is-month", month);
+		const cells = days.map(dayButton);
+		cells[0].style.gridColumnStart = String((from - start) / DAY + 1);
+		grid.replaceChildren(...cells);
+	}
+	const selectedDate = dateFull(selected);
+	for (const cell of grid.children) cell.setAttribute("aria-pressed", String(cell.dataset.date === selectedDate));
+	showSelection();
 }
 // src/ui/browser.js
 /**
@@ -20035,7 +20352,7 @@ function redraw() {
 	if (ctx.view?.depth) {
 		if (ctx.view.rack) drawRackFrames();
 		else drawDepth();
-	} else drawWave();
+	} else if (ctx.register) drawWave();
 }
 function bandWidth() {
 	const canvas = document.getElementById("wave");
@@ -22969,6 +23286,8 @@ function previewSignature(decoded) {
 	};
 }
 function boot() {
+	ctx.register = params.get("register") === "1";
+	if (ctx.register) document.getElementById("mode2d").textContent = "2D";
 	let storage = null;
 	try {
 		if (!fresh) storage = globalThis.localStorage;
@@ -22989,6 +23308,7 @@ function boot() {
 	if (!usedLink && !fresh) {
 		const saved = loadAutosave(model);
 		if (saved) view = saved;
+		view.theme = loadTheme() ?? view.theme;
 	}
 	const override = {};
 	if (params.get("theme")) override.theme = params.get("theme");
@@ -23000,6 +23320,7 @@ function boot() {
 		agents: true
 	};
 	if (params.has("depth")) override.depth = params.get("depth") !== "0";
+	if (params.has("calendar") || ctx.register) override.depth = false;
 	if (params.has("rack")) override.rack = params.get("rack") !== "0";
 	if (bootGesture) {
 		override.depth = true;
@@ -23187,11 +23508,46 @@ function updateMirrors() {
 	const node = document.getElementById("gitwave-state");
 	if (node && state) node.textContent = JSON.stringify(state);
 }
+function hingeCalendar(stage, entering, height) {
+	const canvas = document.createElement("canvas");
+	canvas.className = entering ? "calendar-hinge" : "calendar-hinge returning";
+	canvas.setAttribute("aria-hidden", "true");
+	canvas.style.height = height + "px";
+	stage.append(canvas);
+	const start = performance.now();
+	const expansion = stage.clientHeight / height - 1;
+	const cleanup = setTimeout(() => canvas.remove(), 600);
+	function frame(now) {
+		if (!canvas.isConnected) {
+			clearTimeout(cleanup);
+			return;
+		}
+		const t = Math.min(1, Math.max(0, (now - start) / 520));
+		const phase = entering ? t : 1 - t;
+		const tilt = phase * phase * (3 - 2 * phase);
+		canvas.style.opacity = String(Math.min(1, (1 - phase) * 2.25));
+		drawDepth(false, {
+			canvas,
+			tilt
+		});
+		canvas.style.transform = `scaleY(${1 + expansion * tilt})`;
+		if (t < 1) requestAnimationFrame(frame);
+		else {
+			clearTimeout(cleanup);
+			canvas.remove();
+		}
+	}
+	frame(start);
+}
+var previousTheme;
 function renderAll() {
+	if (!fresh && previousTheme && previousTheme !== ctx.view.theme && !ctx.tour.active) saveTheme(ctx.view.theme);
+	previousTheme = ctx.view.theme;
 	const transportTick = ctx.isTransportTick;
-	const mode = ctx.diffOpen ? "diff" : !ctx.view?.depth ? "wave" : ctx.browserOpen ? "browser" : ctx.view.rack ? "rack" : "depth";
+	const mode = ctx.diffOpen ? "diff" : !ctx.view?.depth ? ctx.register ? "wave" : "calendar" : ctx.browserOpen ? "browser" : ctx.view.rack ? "rack" : "depth";
 	if (transportTick) {
 		if (mode === "wave") drawWave();
+		if (mode === "calendar") renderCalendar();
 		renderStrip();
 		renderReadout();
 		syncControls(true);
@@ -23211,6 +23567,8 @@ function renderAll() {
 	if (tree) tree.hidden = !ctx.treeOpen;
 	if (workspace) workspace.dataset.tree = ctx.treeOpen ? "open" : "closed";
 	const stage = document.getElementById("stage");
+	const previous = stage.dataset.mode;
+	const oldHeight = previous === "depth" && mode === "calendar" ? document.getElementById("stageViewport").offsetHeight : 0;
 	if (stage) stage.dataset.mode = mode;
 	const viewport = document.getElementById("stageViewport");
 	const scope2dWrap = document.getElementById("scope2dWrap");
@@ -23219,7 +23577,8 @@ function renderAll() {
 	const rack = document.getElementById("rack");
 	const browser = document.getElementById("browser");
 	const diffView = document.getElementById("diffView");
-	if (viewport) viewport.hidden = mode === "rack" || mode === "browser" || mode === "diff";
+	if (viewport) viewport.hidden = mode !== "wave" && mode !== "depth";
+	document.getElementById("calendar").hidden = mode !== "calendar";
 	if (scope2dWrap) scope2dWrap.hidden = mode !== "depth";
 	if (stageKnobs) stageKnobs.hidden = mode !== "depth";
 	if (rackBar) rackBar.hidden = mode !== "rack";
@@ -23241,13 +23600,13 @@ function renderAll() {
 	}
 	const hint = document.getElementById("hint");
 	if (hint) {
-		hint.hidden = mode === "diff";
+		hint.hidden = mode === "diff" || mode === "calendar";
 		hint.textContent = mode === "rack" ? "drag wavetable to time-travel in sync · click slot for yellow 3D beacon · double-click slot for diff" : mode === "browser" ? "click a wavetable to load · double-click to open 3D stage · heart to favorite" : mode === "depth" ? "drag 3D to orbit · click slot or 2D peak to inspect · double-click slot for full diff" : "wheel to travel · click a commit · double-click a slot for full diff";
 	}
 	renderStrip();
 	drawTension();
 	renderReadout();
-	renderLegend();
+	if (mode === "wave") renderLegend();
 	renderTray();
 	renderAgentPod();
 	renderTourCard();
@@ -23256,7 +23615,12 @@ function renderAll() {
 	else if (mode === "rack") renderRack();
 	else if (mode === "browser") renderBrowserGrid();
 	else if (mode === "depth") drawDepth(true);
+	else if (mode === "calendar") renderCalendar();
 	else drawWave();
+	if (previous !== mode) {
+		stage.querySelector(".calendar-hinge")?.remove();
+		if (!staticMode && !ctx.reducedMotion && (oldHeight || viewport.offsetHeight) && (previous === "depth" && mode === "calendar" || previous === "calendar" && mode === "depth")) hingeCalendar(stage, mode === "calendar", oldHeight || viewport.offsetHeight);
+	}
 	syncControls(false);
 	updateMirrors();
 	ensureFrameLoop();
@@ -23320,6 +23684,7 @@ function runSelftest() {
 try {
 	boot();
 	initStrip();
+	initCalendar(params.get("calendar") === "month");
 	initCanvasPointer();
 	initDepthOrbit();
 	initScope2d();
@@ -24845,6 +25210,7 @@ body { --sources-width: 228px; }
 }
 
 .stage[data-mode="rack"] .stage-bar,
+.stage[data-mode="calendar"] .stage-bar,
 .stage[data-mode="browser"] .stage-bar,
 .stage[data-mode="diff"] .stage-bar {
   display: none;
@@ -24955,6 +25321,182 @@ body { --sources-width: 228px; }
 .legend-pr {
   font-size: 7px;
   color: var(--open);
+}
+
+/* Top-down calendar. Keep the calendar grid distinct from the transport strip. */
+.calendar-hinge {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  transform-origin: top;
+  pointer-events: none;
+  z-index: 9;
+}
+.stage:has(.calendar-hinge.returning) .calendar[hidden] {
+  display: flex !important;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: var(--bg);
+  z-index: 8;
+  animation: calendar-release 360ms ease-in forwards;
+}
+@keyframes calendar-release {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.calendar {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 clamp(12px, 1.6vw, 28px);
+  container-type: size;
+  background: radial-gradient(ellipse at 40% 0%, color-mix(in srgb, var(--ok) 4%, transparent), transparent 65%);
+}
+.cal-header, .cal-selection, .cal-nav, .cal-stats, .cal-marks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: clamp(10px, 3cqh, 24px) 0;
+}
+.cal-heading h2 {
+  margin: 0 0 5px;
+  font-size: clamp(17px, 2cqw, 24px);
+  letter-spacing: -0.035em;
+  font-weight: 600;
+}
+#calSummary, .cal-stats, .cal-count, .cal-week, .cal-selection code {
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.cal-nav { gap: 4px; }
+.cal-nav button {
+  font: 600 11px var(--sans);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 5px;
+  color: var(--dim);
+  height: 29px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+#calPrev, #calNext { font-size: 18px; min-width: 30px; }
+#calPrev { margin-left: 10px; }
+.cal-nav button:hover:enabled, .cal-nav button[aria-pressed="true"] {
+  color: var(--ok-hi);
+  background: color-mix(in srgb, var(--ok) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--line));
+}
+.cal-nav button:disabled, .cal-day:disabled { opacity: 0.4; cursor: default; }
+.cal-paper {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cal-week, .cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.cal-week {
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 10px;
+  margin-bottom: 8px;
+}
+.cal-week span { padding-left: 10px; }
+.cal-days {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  padding: 2px;
+}
+.cal-day {
+  appearance: none;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px;
+  text-align: left;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: clamp(5px, 1.25cqh, 11px) clamp(6px, 0.9cqw, 13px);
+  overflow: hidden;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--panel) 48%, var(--bg));
+  cursor: pointer;
+  transition: background-color 140ms, border-color 140ms;
+}
+.cal-day.has-work {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--text);
+}
+.cal-day:enabled:hover { background: var(--panel-hover); border-color: var(--line-hi); }
+.cal-day[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ok) 9%, var(--panel));
+  border-color: var(--ok);
+  box-shadow: inset 0 0 15px color-mix(in srgb, var(--ok) 6%, transparent);
+}
+.cal-number { font: 600 13px var(--sans); white-space: nowrap; }
+.cal-number.is-snapshot { color: var(--open); }
+.cal-count { justify-self: end; font-size: 10px; white-space: nowrap; }
+.cal-trace {
+  display: block;
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 100%;
+  max-height: 48px;
+  min-height: 0;
+}
+.cal-stats { grid-column: 1 / -1; font-size: 10px; gap: 6px; overflow: hidden; }
+.cal-plus, .cal-selection code { color: var(--ok); }
+.cal-marks { margin-left: auto; gap: 2px; }
+.cal-selection {
+  min-height: clamp(39px, 8cqh, 60px);
+  color: var(--dim);
+  gap: 12px;
+}
+.cal-selection strong { color: var(--text); white-space: nowrap; }
+.cal-subject { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-selection button { min-height: 26px; flex-shrink: 0; }
+@container (max-width: 850px) {
+  .cal-count { font-size: 9px; }
+  .cal-stats { font-size: 9px; gap: 3px; }
+  .cal-number { font-size: 11px; }
+  .cal-header { padding: 9px 0; }
+  .cal-day { padding: 5px; }
+}
+@container (max-width: 680px) {
+  .cal-paper { --min-cal: 675px; }
+  .cal-week, .cal-days { min-width: var(--min-cal); }
+}
+@container (max-height: 475px) {
+  .cal-header { padding-block: 7px; }
+  .cal-day { padding-block: 3px; gap: 1px; }
+  .cal-days { gap: 3px; }
+}
+@container (max-height: 385px) {
+  .cal-day { padding-block: 2px; }
+  .cal-days.is-month .cal-trace { display: none; }
+  .cal-number, .cal-week, .cal-count, .cal-stats { font-size: 9px; }
+  .cal-stats { grid-row: 3; }
+  .cal-week { margin-bottom: 3px; }
+  .cal-selection { min-height: 32px; }
+  .cal-heading h2 { margin-bottom: 2px; font-size: 15px; }
+  .cal-days { min-height: calc(var(--rows) * 33px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cal-day { transition: none; }
 }
 
 /* ---- Hero 3D Viewport + Paired 2D Oscilloscope (Warpenter Stage Mode) ---- */
@@ -27017,7 +27559,18 @@ body { --sources-width: 228px; }
 }
 
 /* Responsive adjustments */
+@media (max-width: 1050px) {
+  .version output { display: none; }
+  .find { min-width: 104px; }
+}
+@media (max-width: 900px) {
+  .topbar { flex-wrap: wrap; height: auto; flex-basis: auto; padding-block: 6px; }
+}
 @media (max-width: 1160px) {
+  .topbar { gap: 7px; padding-inline: 9px; }
+  .mode-btn { padding-inline: 7px; }
+  .version input[type="range"] { width: 70px; }
+  .brand-wave { display: none; }
   body { --sources-width: 196px; }
   .repo-readout {
     display: none;
@@ -29572,7 +30125,7 @@ body { --sources-width: 228px; }
     <button class="mode-btn" id="modeBrowser" type="button" aria-pressed="false"
             title="Floating 3D Wavetable Browser — explore branches, authors and presets">browser</button>
     <button class="mode-btn" id="mode2d" type="button" aria-pressed="false"
-            title="2D Multi-Ref History Register">2D</button>
+            title="Daily activity · four weeks or a calendar month (D)">calendar</button>
   </nav>
 
   <div class="find">
@@ -29661,6 +30214,29 @@ body { --sources-width: 228px; }
       </div>
 
       <div class="legend" id="legend" aria-label="Visible refs"></div>
+
+      <section id="calendar" class="calendar" aria-label="Repository calendar" hidden>
+        <header class="cal-header">
+          <div class="cal-heading">
+            <h2 id="calRange" aria-live="polite"></h2>
+            <div id="calSummary"></div>
+          </div>
+          <div class="cal-nav">
+            <button type="button" id="calWeeks" aria-pressed="true">4 weeks</button>
+            <button type="button" id="calMonth" aria-pressed="false">Month</button>
+            <button type="button" id="calPrev">‹</button>
+            <button type="button" id="calNow" title="Return to the repository snapshot">Latest</button>
+            <button type="button" id="calNext">›</button>
+          </div>
+        </header>
+        <div class="cal-paper">
+          <div class="cal-week" aria-hidden="true">
+            <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+          </div>
+          <div id="calDays" class="cal-days" role="group" aria-label="Days in UTC"></div>
+        </div>
+        <div id="calSelected" class="cal-selection"></div>
+      </section>
 
       <!-- Primary canvas viewport: Hero 3D wavetable (stage mode) or 2D multi-ref wave (2D mode) -->
       <div class="stage-viewport" id="stageViewport">
@@ -29846,7 +30422,7 @@ body { --sources-width: 228px; }
       <dt>drag 3D</dt><dd>scrub WT POS in Rack, or smoothly orbit 3D perspective in Stage (dbl-click resets)</dd>
       <dt>wheel</dt><dd>travel one sample (Shift = a day, Ctrl/Cmd = zoom the span)</dd>
       <dt>/</dt><dd>search commits — enter steps matches, shift+enter steps back</dd>
-      <dt>D</dt><dd>toggle 3D / 2D modes</dd>
+      <dt>D</dt><dd>toggle 3D / calendar</dd>
       <dt>B</dt><dd>toggle the Git source tree sidebar</dd>
       <dt>← / →</dt><dd>older / newer by one sample</dd>
       <dt>Home / End</dt><dd>oldest / newest</dd>
@@ -29885,7 +30461,10 @@ body { --sources-width: 228px; }
       A <b>stage gesture</b> is the instrument's reading of a Git verb — a rehearsal you asked
       for, or a delta the live watcher observed — never a Git write.</p>
     <p>Real commit churn, merge cadence and agent activity from the frozen `.gitwave`
-      history drive every 3D wavetable slice, 2D register wave and tension vector.</p>
+      history drive every 3D wavetable slice, calendar day and tension vector.</p>
+    <p><b>Calendar</b> shows four weeks or a complete month in UTC. The trace shows hourly
+      churn. Counts include merges, line totals exclude them. Select a day to inspect
+      its commits or double-click for a diff. Page Up and Page Down move by month.</p>
     <h3>the data</h3>
     <p>The bundled history is a deterministic fictional repository, <b>Orbit Notes</b>:
       six refs, three releases, five pull requests and 46 agent-authored commits. The

@@ -5,15 +5,14 @@
 GitWave is a single-file, offline, **read-only** history instrument. It renders a
 repository window as thirty-two time slots, one monotone wave per ref, a version dial for
 releases, an LFO transport that plays the history, and an amber *tension vector* for open
-pull requests. Press **3D** and the **oscillator rack** opens: every saved filter is its own
+pull requests. Open **Rack** to see every saved filter as its own
 small 3D wavetable — merge history, a branch, a person — and **open** expands one into a
 large, fluid surface. **Find** morphs the surfaces to the commits you are looking for, and
 **+** pins a search as a new module.
 
-The 3D is not a chart. There is no 0–F ruler and no grid in the rack or the surface; the
-register grammar belongs to the 2D view. The surfaces breathe, and a glowing amber frame
-travels through each one as its wavetable position. The numbers live in the strip, the
-cards and the stage bar (`POS 100%`).
+On **Stage**, a glowing amber frame travels through the wavetable. The 2D scope
+below it shows the same window of commits. Switch to **Calendar** for a top-down
+view of daily activity, with a small hourly waveform for each active day.
 
 **Live demo:** https://nextdaytre.github.io/GitWave/
 
@@ -57,7 +56,7 @@ for attention, and where did *this* person or change touch the year?**
 | drag the pad | filter by age × size; wheel widens the filter |
 | **`/` then type** | search commits; the surfaces and the strip morph |
 | **Enter / Shift+Enter** | step to the next / previous match |
-| **`D` or the 3D button** | open the oscillator rack |
+| **`D`** | switch between Calendar and Stage or Rack |
 | **click a module** | solo its filter (the strip follows) |
 | **open / rack** | expand a module into the large surface / go back |
 | **`+author` / `+ref`** | split the open filter into child modules |
@@ -71,7 +70,29 @@ for attention, and where did *this* person or change touch the year?**
 Everything is **read-only**. `copy show`, `copy log` and `copy link` put text on the
 clipboard; nothing is executed and there is no network call.
 
+## Calendar
+
+**4 weeks** shows Monday through Sunday for the week at the read head and the
+three preceding weeks. Use the arrows to move a week at a time. **Month** shows
+every date in a calendar month and moves by whole months. **Latest** returns
+to the repository snapshot. All dates and hours use UTC.
+
+Search filters the daily totals and waveforms. Commit counts include merges.
+Hourly waves and lines added or removed exclude merges to avoid double counting.
+Diamonds identify agent contributions. Select a date to see its focused commit.
+Double-click an active day or use the button below the grid to inspect that day's
+matching commits and diffs. Use the arrow keys within the grid to move between
+dates and Page Up or Page Down to browse months.
+
+Open `gitwave.html?calendar` or `gitwave.html?calendar=month` directly. The bridge
+accepts `setMode("calendar")` and the older `setMode("2d")`. The original enlarged
+wave register is still available with `gitwave.html?register=1`.
+
 ## Collaborator oscillators
+
+GitWave remembers the selected theme and last active oscillator locally across
+restarts. The oscillator returns idle with its saved tuning. Use `?fresh` to try
+a session without loading or saving those preferences.
 
 Open **agent → ⚙** to recall **Astra** (cyan FM Glass), **Antigravity** (violet
 Lissajous), or create a profile with **+ new**. The name can change independently
@@ -156,9 +177,9 @@ and **Graphite Mono** (`mono`).
 |---|---|---|
 | ![rack](docs/screenshots/rack.png) | ![velvet](docs/screenshots/velvet.png) | ![kilohearts](docs/screenshots/kilohearts.png) |
 
-| Acid Lime rack | 2D multi-ref register | Classic Orange |
+| Acid Lime rack | Calendar (Cyan Circuit) | Classic Orange |
 |---|---|---|
-| ![acid](docs/screenshots/acid.png) | ![wave2d](docs/screenshots/wave2d.png) | ![ember](docs/screenshots/ember.png) |
+| ![acid](docs/screenshots/acid.png) | ![Four weeks of daily waveforms](docs/screenshots/calendar.png) | ![ember](docs/screenshots/ember.png) |
 
 The rack is alive. The surfaces breathe and the amber wavetable-position frame travels
 through each one; the live page runs the ambient at 30 fps (rack) and 60 fps (expanded).
@@ -176,18 +197,18 @@ Node ≥ 23.6 for the build and tests (they use native TypeScript type-stripping
 
 ```powershell
 npm install
-npm test                     # 120 DOM-free unit tests
+npm test                     # 148 DOM-free unit tests
 npm run typecheck            # the DOM-free core
 npm run build                # src/ -> gitwave.html (single file)
 node tools/make-demo.mjs --check   # the fixture is current
-node tools/verify.mjs        # headless Chrome: 81 checks + 23 screenshots
+node tools/verify.mjs        # headless Chrome: 89 checks + 24 screenshots
 ```
 
 `tools/verify.mjs` reads the page's own hidden mirrors (`#gitwave-state`,
 `#gitwave-selftest`) without a driver, proves a `#gw=` link restores a view (including the
 3D and rack flags), asserts the strip is column-aligned to the curve (observed 0.01 px, in
 2D **and** the expanded 3D), checks the opening rack, the search count, the agent spawn and a
-pinned stage gesture, and captures all twenty-three documented screenshots (with `?static=1`,
+pinned stage gesture, and captures 24 screenshots including Calendar (with `?static=1`,
 so the fluid surfaces are frozen at a representative phase and the captures stay
 reproducible).
 
@@ -197,6 +218,7 @@ reproducible).
 |---|---|
 | `src/core/model.ts` | parse, validate, freeze and index a `.gitwave` document |
 | `src/core/samples.ts` | windows, 32 slots, the churn scale, filtered ref waves |
+| `src/core/calendar.ts` | UTC weeks, months, daily totals and hourly waveforms |
 | `src/core/refs.ts` | lifetimes, pull-request derivation, age and tension |
 | `src/core/search.ts` | the query language and the matching commits |
 | `src/core/split.ts` | turning a filter into its author/ref children |

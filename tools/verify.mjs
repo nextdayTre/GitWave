@@ -274,6 +274,13 @@ check("Astra recalls FM Glass", astra?.id === "astra" && astra.formula === "fm" 
 check("Astra uses luminous cyan", astra?.color === "#52e5ff");
 check("Astra keeps slot geometry intact", extractPre(astraRun.html, "gitwave-selftest")?.ok);
 
+const calendar = runChrome({ query: "?fresh&static=1&calendar&selftest=1", dump: true });
+check("calendar displays 28 UTC days", (calendar.html.match(/class="cal-day[ "]/g) ?? []).length === 28);
+check("calendar retains the aligned overview", extractPre(calendar.html, "gitwave-selftest")?.ok);
+const month = runChrome({ query: "?fresh&static=1&calendar=month&query=nonexistent-xyz", dump: true });
+check("November calendar includes the last day", month.html.includes('data-date="2026-11-30"'));
+check("calendar search filters out every activity trace", !month.html.includes('class="cal-trace"'));
+
 /* ---- 3c. stage gestures -------------------------------------------------- */
 
 const gestureRun = runChrome({
@@ -342,7 +349,8 @@ const shots = [
   ["velvet.png", "?fresh&static=1&depth=1&rack=0&theme=velvet"],
   ["acid.png", "?fresh&static=1&theme=acid"],
   ["browser.png", "?fresh&static=1&browser=1"],
-  ["wave2d.png", "?fresh&depth=0"],
+  ["wave2d.png", "?fresh&register=1"],
+  ["calendar.png", "?fresh&calendar&theme=circuit&agentId=astra&static=1"],
   ["tension.png", "?fresh&static=1&tray=1"],
   ["stale.png", "?fresh&static=1&focus=agent/refactor-store"],
   ["agents.png", "?fresh&static=1&agents=1"],

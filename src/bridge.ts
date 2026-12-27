@@ -90,7 +90,7 @@ function fail(code: string, message: string): BridgeEnvelope<never> {
 
 const VALID_SPANS = new Set<string>(["7d", "30d", "90d", "all"]);
 const VALID_THEMES = new Set<string>(THEME_IDS);
-const VALID_MODES = new Set<string>(["rack", "stage", "browser", "2d", "diff"]);
+const VALID_MODES = new Set<string>(["rack", "stage", "browser", "calendar", "2d", "diff"]);
 
 /** The snapshot shape the observed-gesture detector needs. */
 const observedStatic = new WeakMap<object, Omit<ObservedRepo, "ahead" | "behind">>();
@@ -217,7 +217,7 @@ export function createBridge() {
       if (!ctx.model || !ctx.view) return fail("NOT_READY", "no repository loaded");
       const m = String(mode ?? "").toLowerCase();
       if (!VALID_MODES.has(m)) {
-        return fail("INVALID_MODE", `mode must be one of: rack, stage, browser, 2d, diff`);
+        return fail("INVALID_MODE", `mode must be one of: rack, stage, browser, calendar, 2d, diff`);
       }
       if (m === "diff") {
         openDiffView(ctx.focusCommit ?? null);
