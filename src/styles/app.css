@@ -1550,6 +1550,13 @@ body { --sources-width: 228px; }
 }
 
 /* Top-down calendar. Keep the calendar grid distinct from the transport strip. */
+.view-leaving[hidden], .travelling-wave {
+  position: absolute;
+  pointer-events: none;
+  z-index: 8;
+}
+.view-leaving[hidden] { display: var(--leaving-display) !important; }
+.travelling-wave { z-index: 9; transform-origin: top left; }
 .calendar-hinge {
   position: absolute;
   inset: 0 0 auto;

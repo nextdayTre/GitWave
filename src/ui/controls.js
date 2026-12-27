@@ -746,6 +746,8 @@ export function syncControls(transportOnly = false) {
     stageKnobRefs.pos.setAccent(ctx.palette.open);
     stageKnobRefs.depth.setAccent(accent);
     stageKnobRefs.smooth.setAccent(accent);
+    stageKnobRefs.depth.setValue(ctx.stageParams.depth);
+    stageKnobRefs.smooth.setValue(ctx.stageParams.smooth);
     syncStageKnobsLive();
   }
   renderPrQueue();

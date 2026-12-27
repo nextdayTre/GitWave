@@ -369,7 +369,22 @@ export function renderRack() {
     const color = ctx.palette.identity[module.colorKey] ?? ctx.palette.ok;
     const osc = getOscParams(module.query);
 
+    function openStage() {
+      if (!ctx.view || !ctx.model) return;
+      let next = expandModule(ctx.view, module);
+      if (!ctx.rackSync && osc.pos !== null) {
+        const { shas } = searchCommits(ctx.model, module.query);
+        next = viewAtWtPos(ctx.model, next, osc.pos, shas, true);
+      }
+      ctx.stageParams.depth = osc.depth;
+      ctx.stageParams.smooth = osc.smooth;
+      ctx.browserOpen = false;
+      setView(next);
+      startDepthScan();
+    }
+
     const card = el("article", "module");
+    card.dataset.query = module.query;
     card.style.setProperty("--sw", color);
     if (selected) card.classList.add("is-selected");
 
@@ -391,10 +406,7 @@ export function renderRack() {
     open.setAttribute("aria-label", `Open ${module.name}`);
     open.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (!ctx.view) return;
-      ctx.browserOpen = false;
-      setView(expandModule(ctx.view, module));
-      startDepthScan();
+      openStage();
     });
 
     const remove = document.createElement("button");
@@ -467,6 +479,7 @@ export function renderRack() {
 
     /* 3. Wide 3D Volumetric Wavetable Canvas */
     const viewport = el("div", "module-viewport");
+    viewport.title = "Double-click to expand this oscillator into Stage";
     const canvas = document.createElement("canvas");
     canvas.className = "module-wave";
     canvas.setAttribute("aria-hidden", "true");
@@ -520,12 +533,7 @@ export function renderRack() {
     viewport.addEventListener("pointercancel", () => {
       drag = null;
     });
-    viewport.addEventListener("dblclick", () => {
-      if (!ctx.view) return;
-      ctx.browserOpen = false;
-      setView(expandModule(ctx.view, module));
-      startDepthScan();
-    });
+    viewport.addEventListener("dblclick", openStage);
 
     /* 4. Tactile Lower Rotary Knob Deck (Serum / Warpenter) */
     const deck = el("div", "module-deck");
@@ -593,12 +601,7 @@ export function renderRack() {
     expandBtn.className = "op op-xs";
     expandBtn.textContent = "stage";
     expandBtn.title = "Open full 3D + Interactive 2D Scope for this oscillator";
-    expandBtn.addEventListener("click", () => {
-      if (!ctx.view) return;
-      ctx.browserOpen = false;
-      setView(expandModule(ctx.view, module));
-      startDepthScan();
-    });
+    expandBtn.addEventListener("click", openStage);
     foot.appendChild(expandBtn);
 
     card.appendChild(topbar);

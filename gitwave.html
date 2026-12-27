@@ -17773,6 +17773,8 @@ function syncControls(transportOnly = false) {
 		stageKnobRefs.pos.setAccent(ctx.palette.open);
 		stageKnobRefs.depth.setAccent(accent);
 		stageKnobRefs.smooth.setAccent(accent);
+		stageKnobRefs.depth.setValue(ctx.stageParams.depth);
+		stageKnobRefs.smooth.setValue(ctx.stageParams.smooth);
 		syncStageKnobsLive();
 	}
 	renderPrQueue();
@@ -19062,6 +19064,94 @@ function renderCalendar() {
 	for (const cell of grid.children) cell.setAttribute("aria-pressed", String(cell.dataset.date === selectedDate));
 	showSelection();
 }
+// src/ui/view-transition.js
+var panels = /* @__PURE__ */ new Map([
+	["browser", "browser"],
+	["rack", "rack"],
+	["depth", "stageViewport"],
+	["calendar", "calendar"]
+]);
+var finishPrevious;
+function surface(mode, query) {
+	if (mode === "depth") return document.getElementById("wave");
+	if (mode !== "rack") return null;
+	return [...document.querySelectorAll(".module")].find((card) => card.dataset.query === query)?.querySelector(".module-wave");
+}
+function prepareViewTransition(stage, from, to, query, animate) {
+	finishPrevious?.();
+	if (!animate || !panels.has(from) || !panels.has(to)) return;
+	if ([from, to].includes("depth") && [from, to].includes("calendar")) return;
+	const outgoing = document.getElementById(panels.get(from));
+	const incoming = document.getElementById(panels.get(to));
+	const bounds = stage.getBoundingClientRect();
+	const box = outgoing.getBoundingClientRect();
+	const display = getComputedStyle(outgoing).display;
+	const direction = [...panels.keys()].indexOf(to) > [...panels.keys()].indexOf(from) ? 1 : -1;
+	const pair = [from, to];
+	const source = pair.includes("rack") && pair.includes("depth") ? surface(from, query) : null;
+	const start = source?.getBoundingClientRect();
+	let wave;
+	if (start?.width && start.height && start.right > bounds.left && start.left < bounds.right) {
+		wave = document.createElement("canvas");
+		wave.width = source.width;
+		wave.height = source.height;
+		wave.getContext("2d").drawImage(source, 0, 0);
+		wave.className = "travelling-wave";
+		wave.setAttribute("aria-hidden", "true");
+	}
+	return () => {
+		const timing = {
+			duration: 420,
+			easing: "cubic-bezier(.23,.72,.25,1)",
+			fill: "both"
+		};
+		const animations = [];
+		function place(node, rect) {
+			node.style.left = rect.left - bounds.left + "px";
+			node.style.top = rect.top - bounds.top + "px";
+			node.style.width = rect.width + "px";
+			node.style.height = rect.height + "px";
+		}
+		const oldStyle = outgoing.getAttribute("style");
+		outgoing.classList.add("view-leaving");
+		outgoing.style.setProperty("--leaving-display", display);
+		outgoing.inert = true;
+		place(outgoing, box);
+		animations.push(outgoing.animate([{
+			opacity: 1,
+			transform: "none"
+		}, {
+			opacity: 0,
+			transform: `perspective(1200px) translateX(${-direction * 3}%) rotateY(${direction * 6}deg) scale(.95)`
+		}], timing));
+		animations.push(incoming.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+		const end = wave && surface(to, query)?.getBoundingClientRect();
+		if (end?.width && end.height && end.right > bounds.left && end.left < bounds.right) {
+			stage.append(wave);
+			place(wave, start);
+			const movement = `translate(${end.left - start.left}px,${end.top - start.top}px) scale(${end.width / start.width},${end.height / start.height})`;
+			animations.push(wave.animate([{
+				transform: "none",
+				opacity: 1
+			}, {
+				transform: movement,
+				opacity: 0
+			}], timing));
+		}
+		const cleanup = () => {
+			if (finishPrevious !== cleanup) return;
+			finishPrevious = void 0;
+			for (const animation of animations) animation.cancel();
+			wave?.remove();
+			outgoing.classList.remove("view-leaving");
+			outgoing.inert = false;
+			if (oldStyle === null) outgoing.removeAttribute("style");
+			else outgoing.setAttribute("style", oldStyle);
+		};
+		finishPrevious = cleanup;
+		animations[0].finished.then(cleanup, cleanup);
+	};
+}
 // src/ui/browser.js
 /**
 * browser.js — Kilohearts-inspired Git Tree sidebar + Floating 3D Wavetable Browser.
@@ -20077,7 +20167,21 @@ function renderRack() {
 		const selected = ctx.view.query === module.query;
 		const color = ctx.palette.identity[module.colorKey] ?? ctx.palette.ok;
 		const osc = getOscParams(module.query);
+		function openStage() {
+			if (!ctx.view || !ctx.model) return;
+			let next = expandModule(ctx.view, module);
+			if (!ctx.rackSync && osc.pos !== null) {
+				const { shas } = searchCommits(ctx.model, module.query);
+				next = viewAtWtPos(ctx.model, next, osc.pos, shas, true);
+			}
+			ctx.stageParams.depth = osc.depth;
+			ctx.stageParams.smooth = osc.smooth;
+			ctx.browserOpen = false;
+			setView(next);
+			startDepthScan();
+		}
 		const card = el$1("article", "module");
+		card.dataset.query = module.query;
 		card.style.setProperty("--sw", color);
 		if (selected) card.classList.add("is-selected");
 		const topbar = el$1("header", "module-bar");
@@ -20096,10 +20200,7 @@ function renderRack() {
 		open.setAttribute("aria-label", `Open ${module.name}`);
 		open.addEventListener("click", (event) => {
 			event.stopPropagation();
-			if (!ctx.view) return;
-			ctx.browserOpen = false;
-			setView(expandModule(ctx.view, module));
-			startDepthScan();
+			openStage();
 		});
 		const remove = document.createElement("button");
 		remove.type = "button";
@@ -20161,6 +20262,7 @@ function renderRack() {
 		meterFill.style.setProperty("--sw", color);
 		meterTrack.appendChild(meterFill);
 		const viewport = el$1("div", "module-viewport");
+		viewport.title = "Double-click to expand this oscillator into Stage";
 		const canvas = document.createElement("canvas");
 		canvas.className = "module-wave";
 		canvas.setAttribute("aria-hidden", "true");
@@ -20211,12 +20313,7 @@ function renderRack() {
 		viewport.addEventListener("pointercancel", () => {
 			drag = null;
 		});
-		viewport.addEventListener("dblclick", () => {
-			if (!ctx.view) return;
-			ctx.browserOpen = false;
-			setView(expandModule(ctx.view, module));
-			startDepthScan();
-		});
+		viewport.addEventListener("dblclick", openStage);
 		const deck = el$1("div", "module-deck");
 		const posKnob = createKnob({
 			label: "WT POS",
@@ -20275,12 +20372,7 @@ function renderRack() {
 		expandBtn.className = "op op-xs";
 		expandBtn.textContent = "stage";
 		expandBtn.title = "Open full 3D + Interactive 2D Scope for this oscillator";
-		expandBtn.addEventListener("click", () => {
-			if (!ctx.view) return;
-			ctx.browserOpen = false;
-			setView(expandModule(ctx.view, module));
-			startDepthScan();
-		});
+		expandBtn.addEventListener("click", openStage);
 		foot.appendChild(expandBtn);
 		card.appendChild(topbar);
 		card.appendChild(sourceRow);
@@ -23568,6 +23660,9 @@ function renderAll() {
 	if (workspace) workspace.dataset.tree = ctx.treeOpen ? "open" : "closed";
 	const stage = document.getElementById("stage");
 	const previous = stage.dataset.mode;
+	const changing = previous !== mode;
+	if (changing) stage.querySelector(".calendar-hinge")?.remove();
+	const startTransition = changing && prepareViewTransition(stage, previous, mode, ctx.view.query, !staticMode && !ctx.reducedMotion);
 	const oldHeight = previous === "depth" && mode === "calendar" ? document.getElementById("stageViewport").offsetHeight : 0;
 	if (stage) stage.dataset.mode = mode;
 	const viewport = document.getElementById("stageViewport");
@@ -23601,7 +23696,7 @@ function renderAll() {
 	const hint = document.getElementById("hint");
 	if (hint) {
 		hint.hidden = mode === "diff" || mode === "calendar";
-		hint.textContent = mode === "rack" ? "drag wavetable to time-travel in sync · click slot for yellow 3D beacon · double-click slot for diff" : mode === "browser" ? "click a wavetable to load · double-click to open 3D stage · heart to favorite" : mode === "depth" ? "drag 3D to orbit · click slot or 2D peak to inspect · double-click slot for full diff" : "wheel to travel · click a commit · double-click a slot for full diff";
+		hint.textContent = mode === "rack" ? "click an oscillator to solo · drag to scrub · double-click to expand into Stage" : mode === "browser" ? "click a wavetable to load · double-click to open 3D stage · heart to favorite" : mode === "depth" ? "drag 3D to orbit · click slot or 2D peak to inspect · double-click slot for full diff" : "wheel to travel · click a commit · double-click a slot for full diff";
 	}
 	renderStrip();
 	drawTension();
@@ -23617,8 +23712,8 @@ function renderAll() {
 	else if (mode === "depth") drawDepth(true);
 	else if (mode === "calendar") renderCalendar();
 	else drawWave();
-	if (previous !== mode) {
-		stage.querySelector(".calendar-hinge")?.remove();
+	if (changing) {
+		startTransition?.();
 		if (!staticMode && !ctx.reducedMotion && (oldHeight || viewport.offsetHeight) && (previous === "depth" && mode === "calendar" || previous === "calendar" && mode === "depth")) hingeCalendar(stage, mode === "calendar", oldHeight || viewport.offsetHeight);
 	}
 	syncControls(false);
@@ -25324,6 +25419,13 @@ body { --sources-width: 228px; }
 }
 
 /* Top-down calendar. Keep the calendar grid distinct from the transport strip. */
+.view-leaving[hidden], .travelling-wave {
+  position: absolute;
+  pointer-events: none;
+  z-index: 8;
+}
+.view-leaving[hidden] { display: var(--leaving-display) !important; }
+.travelling-wave { z-index: 9; transform-origin: top left; }
 .calendar-hinge {
   position: absolute;
   inset: 0 0 auto;
@@ -30118,12 +30220,12 @@ body { --sources-width: 228px; }
   </div>
 
   <nav class="mode-switch" role="group" aria-label="View mode">
+    <button class="mode-btn" id="modeBrowser" type="button" aria-pressed="false"
+            title="Floating 3D Wavetable Browser — explore branches, authors and presets">browser</button>
     <button class="mode-btn" id="modeRack" type="button" aria-pressed="true"
             title="3D Oscillator Rack — compare live Git wavetables side by side">rack</button>
     <button class="mode-btn" id="modeStage" type="button" aria-pressed="false"
             title="3D Volumetric Stage + Paired 2D Active Slice Scope">stage</button>
-    <button class="mode-btn" id="modeBrowser" type="button" aria-pressed="false"
-            title="Floating 3D Wavetable Browser — explore branches, authors and presets">browser</button>
     <button class="mode-btn" id="mode2d" type="button" aria-pressed="false"
             title="Daily activity · four weeks or a calendar month (D)">calendar</button>
   </nav>

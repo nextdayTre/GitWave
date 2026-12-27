@@ -49,6 +49,7 @@ import {
 } from "./state/autosave.ts";
 import { drawWave } from "./render/canvas.js";
 import { initCalendar, renderCalendar } from "./render/calendar.js";
+import { prepareViewTransition } from "./ui/view-transition.js";
 import {
   drawDepth,
   initDepthOrbit,
@@ -529,6 +530,11 @@ function renderAll() {
 
   const stage = document.getElementById("stage");
   const previous = stage.dataset.mode;
+  const changing = previous !== mode;
+  if (changing) stage.querySelector(".calendar-hinge")?.remove();
+  const startTransition = changing && prepareViewTransition(
+    stage, previous, mode, ctx.view.query, !staticMode && !ctx.reducedMotion
+  );
   const oldHeight = previous === "depth" && mode === "calendar" ? document.getElementById("stageViewport").offsetHeight : 0;
   if (stage) stage.dataset.mode = mode;
 
@@ -564,7 +570,7 @@ function renderAll() {
     hint.hidden = mode === "diff" || mode === "calendar";
     hint.textContent =
       mode === "rack"
-        ? "drag wavetable to time-travel in sync · click slot for yellow 3D beacon · double-click slot for diff"
+        ? "click an oscillator to solo · drag to scrub · double-click to expand into Stage"
         : mode === "browser"
           ? "click a wavetable to load · double-click to open 3D stage · heart to favorite"
           : mode === "depth"
@@ -593,8 +599,8 @@ function renderAll() {
   else if (mode === "depth") drawDepth(true);
   else if (mode === "calendar") renderCalendar();
   else drawWave();
-  if (previous !== mode) {
-    stage.querySelector(".calendar-hinge")?.remove();
+  if (changing) {
+    startTransition?.();
     if (!staticMode && !ctx.reducedMotion && (oldHeight || viewport.offsetHeight) &&
         ((previous === "depth" && mode === "calendar") || (previous === "calendar" && mode === "depth"))) {
       hingeCalendar(stage, mode === "calendar", oldHeight || viewport.offsetHeight);
