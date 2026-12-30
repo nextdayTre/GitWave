@@ -25,147 +25,72 @@ import {
   frameColumnCount,
   injectPngTextChunks,
 } from "../core/cartridge.ts";
-
-function withAlpha(hex, alpha) {
-  if (typeof hex !== "string" || !hex.startsWith("#") || hex.length < 7) {
-    return `rgba(128, 255, 200, ${alpha})`;
-  }
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
+import { rgba } from "../core/theme.ts";
+import { renderStageCoverArt } from "../render/depth.js";
 
 /**
- * Draw the repository's real 3D isometric wavetable topography into the jacket artwork frame.
+ * Draw the sleeve's centerpiece artwork into the rounded hero frame:
+ *   - Default (no custom art): true deterministic Stage volumetric wavetable
+ *     at CANONICAL_COVER_POSE (`yaw 0`, `pitch 0.56`, `depth 100%`, `smooth 100%`).
+ *   - Custom art (`artOverlay = false`, default): clean center-cropped artwork
+ *     with zero unwanted wave overlap or dark veil.
+ *   - Custom art (`artOverlay = true`): subtle dark veil + true volumetric Stage
+ *     wavetable blended cleanly over the custom artwork.
  */
-function drawWavetableArt(g, pal, x, y, w, h, backdropImg = null) {
-  const slices = ctx.depthSlices && ctx.depthSlices.length
-    ? ctx.depthSlices
-    : ctx.slots && ctx.slots.length
-      ? [{ slots: ctx.slots }]
-      : [];
+function drawWavetableArt(g, pal, x, y, w, h, opts = {}) {
+  const { backdropImg = null, artOverlay = false, headSha = "" } = opts;
 
-  /* Deep subtle viewport frame + optional custom album-art backdrop + radial glow */
   g.save();
   g.beginPath();
   g.roundRect(x, y, w, h, 14);
   g.clip();
 
   if (backdropImg && backdropImg.width > 0 && backdropImg.height > 0) {
-    /* Center-crop cover image cleanly, then apply a moody dark veil so the 3D wavetable pops */
     const scale = Math.max(w / backdropImg.width, h / backdropImg.height);
     const dw = backdropImg.width * scale;
     const dh = backdropImg.height * scale;
     g.drawImage(backdropImg, x + (w - dw) * 0.5, y + (h - dh) * 0.5, dw, dh);
-    g.fillStyle = withAlpha(pal.bg, 0.52);
-    g.fillRect(x, y, w, h);
+    if (artOverlay) {
+      g.fillStyle = rgba(pal.bg, 0.44);
+      g.fillRect(x, y, w, h);
+      g.save();
+      g.translate(x, y);
+      renderStageCoverArt(g, w, h, {
+        transparentBg: true,
+        showCage: false,
+        headSha,
+      });
+      g.restore();
+    }
   } else {
-    const rad = g.createRadialGradient(
-      x + w * 0.5,
-      y + h * 0.52,
-      18,
-      x + w * 0.5,
-      y + h * 0.52,
-      w * 0.62
-    );
-    rad.addColorStop(0, withAlpha(pal.ok, 0.16));
-    rad.addColorStop(0.55, withAlpha(pal.panel, 0.92));
-    rad.addColorStop(1, pal.bg);
-    g.fillStyle = rad;
-    g.fillRect(x, y, w, h);
+    g.save();
+    g.translate(x, y);
+    const rendered = renderStageCoverArt(g, w, h, {
+      transparentBg: false,
+      showCage: true,
+      headSha,
+    });
+    g.restore();
+    if (!rendered) {
+      g.fillStyle = pal.panel;
+      g.fillRect(x, y, w, h);
+    }
   }
 
-  /* Faint perspective base grid */
-  g.strokeStyle = withAlpha(pal.line, 0.45);
-  g.lineWidth = 1;
-  const gridCols = 8;
-  for (let i = 0; i <= gridCols; i++) {
-    const u = i / gridCols;
-    g.beginPath();
-    g.moveTo(x + w * (0.14 + u * 0.72), y + h * 0.24);
-    g.lineTo(x + w * (0.04 + u * 0.92), y + h * 0.88);
-    g.stroke();
-  }
-
-  const layers = Math.min(20, Math.max(1, slices.length));
-  const frontAccent = pal.open;
-  const midColor = pal.identity?.[1] || pal.okHi || pal.ok;
-  const backColor = pal.identity?.[2] || pal.depth || pal.okLow;
-
-  for (let li = layers - 1; li >= 0; li--) {
-    const sliceIdx = slices.length > 1
-      ? Math.round((li / Math.max(1, layers - 1)) * (slices.length - 1))
-      : 0;
-    const slots = slices[sliceIdx]?.slots ?? [];
-    if (!slots.length) continue;
-
-    /* depth t: 0 = front (closest/brightest), 1 = back */
-    const t = layers > 1 ? li / (layers - 1) : 0;
-    const baseY = y + h * (0.80 - t * 0.46);
-    const leftX = x + w * (0.07 + t * 0.11);
-    const spanW = w * (0.86 - t * 0.22);
-    const ampH = h * (0.28 - t * 0.09);
-
-    const pts = [];
-    for (let s = 0; s < slots.length; s++) {
-      const u = slots.length > 1 ? s / (slots.length - 1) : 0;
-      const lv = (slots[s].level ?? 0) / 15;
-      const harmonic = 0.08 * Math.sin(u * Math.PI * 6 + li * 0.45) * (0.25 + lv);
-      const px = leftX + u * spanW;
-      const py = baseY - (lv + harmonic) * ampH;
-      pts.push([px, py]);
-    }
-
-    /* Subtle dark occlusion skirt so front ridges pop over back ridges */
-    g.beginPath();
-    g.moveTo(pts[0][0], baseY + 18);
-    for (const [px, py] of pts) g.lineTo(px, py);
-    g.lineTo(pts[pts.length - 1][0], baseY + 18);
-    g.closePath();
-    g.fillStyle = withAlpha(pal.bg, 0.72);
-    g.fill();
-
-    /* Luminous ridge line */
-    g.beginPath();
-    for (let i = 0; i < pts.length; i++) {
-      const [px, py] = pts[i];
-      if (i === 0) g.moveTo(px, py);
-      else {
-        const [p0x, p0y] = pts[i - 1];
-        const mx = (p0x + px) * 0.5;
-        const my = (p0y + py) * 0.5;
-        g.quadraticCurveTo(p0x, p0y, mx, my);
-      }
-    }
-    const last = pts[pts.length - 1];
-    g.lineTo(last[0], last[1]);
-
-    if (li === 0) {
-      g.strokeStyle = frontAccent;
-      g.lineWidth = 3.2;
-      g.shadowColor = withAlpha(frontAccent, 0.75);
-      g.shadowBlur = 12;
-    } else {
-      const col = t < 0.45 ? pal.ok : t < 0.75 ? midColor : backColor;
-      g.strokeStyle = withAlpha(col, 0.88 - t * 0.55);
-      g.lineWidth = Math.max(1.1, 2.2 - t * 1.1);
-      g.shadowColor = withAlpha(col, 0.35);
-      g.shadowBlur = li < 4 ? 6 : 0;
-    }
-    g.stroke();
-    g.shadowBlur = 0;
-  }
-
-  /* Subtle inner corner border */
-  g.strokeStyle = withAlpha(pal.lineHi, 0.75);
+  /* Subtle rounded viewport border matching the outer sleeve geometry */
+  g.strokeStyle = rgba(pal.lineHi, 0.72);
   g.lineWidth = 1.5;
-  g.strokeRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5);
+  g.beginPath();
+  g.roundRect(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 13.5);
+  g.stroke();
   g.restore();
 }
 
 /**
- * Draw AllWave's 512-bit (64-byte) L2 macro-block optical strip cleanly across the bottom edge.
+ * Draw AllWave's 512-bit (64-byte) L2 macro-block optical strip cleanly across
+ * the bottom edge using maximum luminance contrast (`pal.handle` on `pal.bg`)
+ * so optical scan fidelity is identical across all 9 themes, cameras, printers,
+ * and 4:2:0 JPEG/WebP re-encoding.
  */
 function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
   const cols = 64;
@@ -176,12 +101,13 @@ function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
   g.fillStyle = pal.bg;
   g.fillRect(x, y, w, h);
 
+  g.fillStyle = pal.handle;
   for (let bitIdx = 0; bitIdx < 512; bitIdx++) {
     const byteVal = l2Bytes[bitIdx >> 3];
     const bit = (byteVal >> (7 - (bitIdx & 7))) & 1;
+    if (!bit) continue;
     const r = Math.floor(bitIdx / cols);
     const c = bitIdx % cols;
-    g.fillStyle = bit ? pal.ok : withAlpha(pal.line, 0.25);
     g.fillRect(
       x + c * cellW + 0.6,
       y + r * cellH + 0.6,
@@ -189,7 +115,7 @@ function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
       Math.max(1, cellH - 1.2)
     );
   }
-  g.strokeStyle = withAlpha(pal.ok, 0.45);
+  g.strokeStyle = rgba(pal.ok, 0.55);
   g.lineWidth = 1;
   g.strokeRect(x, y, w, h);
 }
@@ -207,6 +133,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
     pages = [],
     fileCount = 0,
     backdropImg = null,
+    artOverlay = false,
     embedFiles = true,
   } = info;
   const pal = ctx.palette;
@@ -225,7 +152,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
   g.fillRect(0, 0, 1024, 1024);
 
   /* Subtle perimeter frame + registration corners */
-  g.strokeStyle = withAlpha(pal.lineHi, 0.75);
+  g.strokeStyle = rgba(pal.lineHi, 0.75);
   g.lineWidth = 2;
   g.strokeRect(24, 24, 976, 976);
 
@@ -242,7 +169,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
   g.font = '600 16px ui-monospace, "Cascadia Mono", Consolas, monospace';
   g.fillText(badge, 972, 50);
 
-  g.strokeStyle = withAlpha(pal.line, 0.85);
+  g.strokeStyle = rgba(pal.line, 0.85);
   g.lineWidth = 1;
   g.beginPath();
   g.moveTo(52, 82);
@@ -250,7 +177,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
   g.stroke();
 
   /* 3. Centerpiece 3D Wavetable Art */
-  drawWavetableArt(g, pal, 52, 102, 920, 420, backdropImg);
+  drawWavetableArt(g, pal, 52, 102, 920, 420, { backdropImg, artOverlay, headSha });
 
   /* 4. Repo Identity & Cryptographic Seal */
   g.textAlign = "left";
@@ -280,7 +207,7 @@ export function renderCoverJacketToCanvas(canvas, info) {
   );
 
   /* 5. Side A — Timestamped AQL Tracklist */
-  g.strokeStyle = withAlpha(pal.line, 0.85);
+  g.strokeStyle = rgba(pal.line, 0.85);
   g.beginPath();
   g.moveTo(52, 668);
   g.lineTo(972, 668);

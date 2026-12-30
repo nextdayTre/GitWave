@@ -11,7 +11,7 @@
  * Strictly zero-network, zero-innerHTML, zero ad-hoc hex colours.
  */
 
-import { ctx, setAgent, startGesture } from "../app.ts";
+import { CANONICAL_COVER_POSE, ctx, requestRender, setAgent, startGesture } from "../app.ts";
 import {
   CARTRIDGE_PRESETS,
   buildCartridgePages,
@@ -36,6 +36,8 @@ import {
   saveDesktopWavFile,
   writeDesktopExportFile,
 } from "../desktop.ts";
+import { startCoverExportScan } from "../render/depth.js";
+import { setUiMode } from "./controls.js";
 import { buildCoverJacketPngBytes, renderCoverJacketToCanvas } from "./cover-jacket.js";
 import { clear, el } from "./dom.js";
 import { announce } from "./status.ts";
@@ -50,6 +52,9 @@ let previewTab = "frames"; // "frames" | "cover"
 let previewZoom1to1 = false;
 let coverBackdropImg = null;
 let coverBackdropName = "";
+let coverArtOverlay = false;
+let savedCoverPose = null;
+let lastCoverTheme = "";
 let outputDir = "";
 let outputDirLoaded = false;
 let includePreamble = true;
@@ -145,6 +150,11 @@ export function syncCartridgeDeck() {
   const previewBtn = document.getElementById("wavBtn");
   if (previewBtn instanceof HTMLButtonElement) {
     previewBtn.setAttribute("aria-pressed", modalOpen ? "true" : "false");
+  }
+
+  if (modalOpen && previewTab === "cover" && ctx.paletteTheme && ctx.paletteTheme !== lastCoverTheme) {
+    lastCoverTheme = ctx.paletteTheme;
+    renderCartridgeModal();
   }
 }
 
@@ -487,6 +497,66 @@ async function runBounce(singleFilePath = null) {
   }
 }
 
+function engageCoverPose(instant = false) {
+  if (!ctx.view) return;
+  if (!savedCoverPose) {
+    const prevMode = ctx.browserOpen
+      ? "browser"
+      : !ctx.view.depth
+        ? "calendar"
+        : ctx.view.rack
+          ? "rack"
+          : "stage";
+    savedCoverPose = {
+      mode: prevMode,
+      diffOpen: Boolean(ctx.diffOpen),
+      yaw: ctx.camera.yaw,
+      pitch: ctx.camera.pitch,
+      targetYaw: ctx.camera.targetYaw,
+      targetPitch: ctx.camera.targetPitch,
+      depth: ctx.stageParams.depth,
+      smooth: ctx.stageParams.smooth,
+      pos: ctx.stageParams.pos,
+    };
+  }
+  if (ctx.diffOpen) ctx.diffOpen = false;
+  if (!ctx.view.depth || ctx.view.rack || ctx.browserOpen) {
+    setUiMode("stage");
+  }
+  ctx.camera.targetYaw = CANONICAL_COVER_POSE.yaw;
+  ctx.camera.targetPitch = CANONICAL_COVER_POSE.pitch;
+  if (instant || ctx.reducedMotion) {
+    ctx.camera.yaw = CANONICAL_COVER_POSE.yaw;
+    ctx.camera.pitch = CANONICAL_COVER_POSE.pitch;
+  }
+  ctx.stageParams.depth = CANONICAL_COVER_POSE.depth;
+  ctx.stageParams.smooth = CANONICAL_COVER_POSE.smooth;
+  ctx.stageParams.pos = CANONICAL_COVER_POSE.wtPos;
+  requestRender();
+}
+
+function restoreCoverPose() {
+  if (!savedCoverPose) return;
+  const prev = savedCoverPose;
+  savedCoverPose = null;
+  ctx.camera.targetYaw = prev.targetYaw;
+  ctx.camera.targetPitch = prev.targetPitch;
+  if (ctx.reducedMotion) {
+    ctx.camera.yaw = prev.yaw;
+    ctx.camera.pitch = prev.pitch;
+  }
+  ctx.stageParams.depth = prev.depth;
+  ctx.stageParams.smooth = prev.smooth;
+  ctx.stageParams.pos = prev.pos;
+  if (prev.mode !== "stage") {
+    setUiMode(prev.mode);
+  }
+  if (prev.diffOpen) {
+    ctx.diffOpen = true;
+  }
+  requestRender();
+}
+
 async function exportCoverJacket() {
   if (bouncing) return;
   await ensureScopeFiles();
@@ -500,6 +570,7 @@ async function exportCoverJacket() {
   };
 
   try {
+    startCoverExportScan();
     const pngBytes = await buildCoverJacketPngBytes({
       repoName: meta.repoName,
       branch: meta.branch,
@@ -510,6 +581,7 @@ async function exportCoverJacket() {
       fileCount: cachedFiles.length,
       files: cachedFiles,
       backdropImg: coverBackdropImg,
+      artOverlay: coverArtOverlay,
       embedRecall,
       embedFiles: embedRecall,
     });
@@ -539,7 +611,9 @@ async function exportCoverJacket() {
     }
     const kb = (pngBytes.length / 1024).toFixed(0);
     bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX + ${cachedFiles.length} files embedded)`;
-    startGesture("commit", { detail: `${defaultName} (offline jacket)` });
+    if (!savedCoverPose) {
+      startGesture("commit", { detail: `${defaultName} (offline jacket)` });
+    }
     setAgent({ activity: "idle", task: `Exported ${defaultName}` });
     announce(`saved Cover Jacket: ${savedFullPath}`);
     renderCartridgeModal();
@@ -549,12 +623,14 @@ async function exportCoverJacket() {
   }
 }
 
-export function openCartridgeModal() {
+export function openCartridgeModal(tab = null, opts = {}) {
   modalOpen = true;
+  if (tab === "cover" || tab === "frames") previewTab = tab;
   bounceStatus = "";
   bounceProgress = 0;
   syncCartridgeDeck();
   cachedScopeKey = "";
+  if (previewTab === "cover") engageCoverPose(Boolean(opts?.instant));
   void Promise.all([ensureOutputDir(), ensureScopeFiles()]).then(() => renderCartridgeModal());
   renderCartridgeModal();
 }
@@ -562,6 +638,7 @@ export function openCartridgeModal() {
 export function closeCartridgeModal() {
   if (!modalOpen) return;
   modalOpen = false;
+  restoreCoverPose();
   const elModal = document.getElementById("wavModal");
   if (elModal) elModal.hidden = true;
   syncCartridgeDeck();
@@ -682,6 +759,8 @@ export function renderCartridgeModal() {
     tBtn.textContent = tb.label;
     tBtn.addEventListener("click", () => {
       previewTab = tb.id;
+      if (previewTab === "cover") engageCoverPose();
+      else restoreCoverPose();
       renderCartridgeModal();
     });
     tabBar.appendChild(tBtn);
@@ -908,6 +987,7 @@ export function renderCartridgeModal() {
     coverCanvas.className = "wav-cover-canvas";
     coverCanvas.width = 512;
     coverCanvas.height = 512;
+    lastCoverTheme = ctx.paletteTheme || "";
     renderCoverJacketToCanvas(coverCanvas, {
       repoName: meta.repoName,
       branch: meta.branch,
@@ -917,6 +997,7 @@ export function renderCartridgeModal() {
       pages,
       fileCount: cachedFiles.length,
       backdropImg: coverBackdropImg,
+      artOverlay: coverArtOverlay,
       embedFiles: embedRecall,
     });
     coverWrap.appendChild(coverCanvas);
@@ -944,12 +1025,23 @@ export function renderCartridgeModal() {
     artBtn.type = "button";
     artBtn.className = "op op-xs";
     artBtn.textContent = coverBackdropName ? `Art: ${coverBackdropName}` : "Custom artwork…";
-    artBtn.title = "Blend a custom image behind the 3D wavetable centerpiece";
+    artBtn.title = "Replace or blend custom artwork inside the cover art viewport";
     artBtn.addEventListener("click", () => artInput.click());
     artRow.appendChild(artInput);
     artRow.appendChild(artBtn);
 
     if (coverBackdropImg) {
+      const overlayBtn = document.createElement("button");
+      overlayBtn.type = "button";
+      overlayBtn.className = coverArtOverlay ? "op op-xs is-active" : "op op-xs";
+      overlayBtn.textContent = coverArtOverlay ? "Wave overlay: on" : "Wave overlay: off";
+      overlayBtn.title = "Toggle blending the canonical 3D wavetable over your custom artwork";
+      overlayBtn.addEventListener("click", () => {
+        coverArtOverlay = !coverArtOverlay;
+        renderCartridgeModal();
+      });
+      artRow.appendChild(overlayBtn);
+
       const clearArt = document.createElement("button");
       clearArt.type = "button";
       clearArt.className = "op op-xs";
@@ -957,6 +1049,7 @@ export function renderCartridgeModal() {
       clearArt.addEventListener("click", () => {
         coverBackdropImg = null;
         coverBackdropName = "";
+        coverArtOverlay = false;
         renderCartridgeModal();
       });
       artRow.appendChild(clearArt);

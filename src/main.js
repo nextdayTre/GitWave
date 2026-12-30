@@ -69,7 +69,7 @@ import { drawBrowserFrames, renderBrowserGrid, renderTree } from "./ui/browser.j
 import { renderDiffView } from "./ui/diff.js";
 import { initSyncPopover, renderSyncPopover } from "./ui/sync.js";
 import { initServerPopover, renderServerPopover } from "./ui/server.js";
-import { initCartridgeModal, syncCartridgeDeck } from "./ui/cartridge.js";
+import { initCartridgeModal, openCartridgeModal, syncCartridgeDeck } from "./ui/cartridge.js";
 import {
   initAgentPod,
   invalidateAgentPodSize,
@@ -702,6 +702,7 @@ try {
   initDesktopBridge();
   document.body.dataset.ready = "true";
   if (params.has("help")) openHelp();
+  if (params.has("cover")) openCartridgeModal("cover", { instant: staticMode });
   if (params.has("menu")) document.getElementById("themeBtn")?.click();
   if (params.has("tour") && params.get("tour") !== "0") {
     const idx = Number(params.get("chapter")) || 0;

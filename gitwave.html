@@ -5323,6 +5323,19 @@ function shouldAutoTour(gate) {
 * point; it recomputes the frame and asks the shell to render. The document is
 * frozen at install.
 */
+/**
+* Deterministic front-facing Stage pose used for Cover Jacket renders and the
+* Cover Art preview glide: dead-center symmetrical yaw, classic elevation, full
+* depth & smooth sculpt, playhead anchored at HEAD (wtPos = 1).
+*/
+var CANONICAL_COVER_POSE = Object.freeze({
+	yaw: 0,
+	pitch: .56,
+	depth: 1,
+	smooth: 1,
+	wtPos: 1,
+	breathPhase: 0
+});
 var ctx = {
 	doc: null,
 	model: null,
@@ -5334,6 +5347,7 @@ var ctx = {
 	depthPhase: 0,
 	lfoDir: 1,
 	depthScan: -1,
+	coverScan: -1,
 	morph: 0,
 	smoothWtPos: null,
 	isTransportTick: false,
@@ -5682,6 +5696,17 @@ function getState() {
 		depth: view.depth,
 		query: view.query,
 		rack: view.rack,
+		camera: {
+			yaw: Number(ctx.camera.yaw.toFixed(4)),
+			pitch: Number(ctx.camera.pitch.toFixed(4)),
+			targetYaw: Number(ctx.camera.targetYaw.toFixed(4)),
+			targetPitch: Number(ctx.camera.targetPitch.toFixed(4))
+		},
+		stage: {
+			pos: ctx.stageParams.pos,
+			depth: Number(ctx.stageParams.depth.toFixed(3)),
+			smooth: Number(ctx.stageParams.smooth.toFixed(3))
+		},
 		modules: view.modules.map((module) => ({
 			name: module.name,
 			query: module.query,
@@ -13127,6 +13152,54 @@ function drawDepth(forceScope = false, hinge = null) {
 			g.restore();
 		}
 	}
+	if (ctx.coverScan >= 0) {
+		const progress = (performance.now() - ctx.coverScan) / 920;
+		if (progress >= 1) ctx.coverScan = -1;
+		else {
+			const zc = -1 + progress * 2;
+			const tailZ = Math.max(-1, zc - .24);
+			const env = Math.sin(progress * Math.PI);
+			const a0 = proj(-1, 0, zc);
+			const a1 = proj(1, 0, zc);
+			const b0 = proj(-1, 0, tailZ);
+			const b1 = proj(1, 0, tailZ);
+			const top0 = proj(-1, .85, zc);
+			const top1 = proj(1, .85, zc);
+			g.save();
+			g.beginPath();
+			g.moveTo(b0.x, b0.y);
+			g.lineTo(b1.x, b1.y);
+			g.lineTo(a1.x, a1.y);
+			g.lineTo(a0.x, a0.y);
+			g.closePath();
+			g.fillStyle = rgba(P.open, .18 * env);
+			g.fill();
+			g.strokeStyle = rgba(P.open, .85 * env);
+			g.lineWidth = 2.4;
+			g.shadowColor = rgba(P.open, .75 * env);
+			g.shadowBlur = 12;
+			g.beginPath();
+			g.moveTo(a0.x, a0.y);
+			g.lineTo(a1.x, a1.y);
+			g.stroke();
+			g.shadowBlur = 0;
+			g.strokeStyle = rgba(P.handle, .72 * env);
+			g.lineWidth = 1;
+			g.beginPath();
+			g.moveTo(a0.x, a0.y);
+			g.lineTo(a1.x, a1.y);
+			g.stroke();
+			g.strokeStyle = rgba(P.open, .45 * env);
+			g.lineWidth = 1;
+			g.beginPath();
+			g.moveTo(a0.x, a0.y);
+			g.lineTo(top0.x, top0.y);
+			g.moveTo(a1.x, a1.y);
+			g.lineTo(top1.x, top1.y);
+			g.stroke();
+			g.restore();
+		}
+	}
 	if (table.empty) {
 		g.save();
 		g.font = "11px ui-sans-serif, system-ui, sans-serif";
@@ -13653,10 +13726,87 @@ function initDepthOrbit() {
 		}
 	});
 }
+/**
+* Render the canonical, deterministic Stage 3D volumetric wavetable into any
+* 2D canvas context (used by Cover Jacket PNG export & preview).
+*
+* Uses the exact same wavetable synthesizer, wireframe cage, and projector as
+* `drawDepth` — never reads live mouse hover, camera orbit drift, or gestures —
+* so identical repository state produces an identical sleeve every time.
+*/
+function renderStageCoverArt(g, w, h, opts = {}) {
+	if (!g || !ctx.model || !ctx.view || !ctx.palette || !ctx.metric) return false;
+	const P = ctx.palette;
+	const model = ctx.model;
+	const view = ctx.view;
+	const shas = opts.shas !== void 0 ? opts.shas : ctx.search.shas;
+	const stableCeiling = getCachedCeiling(model, view.span, view.query, shas);
+	const frontColor = ctx.metric.color;
+	const pose = CANONICAL_COVER_POSE;
+	const table = getCachedTable(model, view, shas, stableCeiling, 56, 112, pose.smooth, view.query || ctx.metric.label, true);
+	g.save();
+	if (!opts.transparentBg) {
+		g.fillStyle = P.bg;
+		g.fillRect(0, 0, w, h);
+		const glow = g.createRadialGradient(w * .5, h * .5, 12, w * .5, h * .5, Math.max(w, h) * .56);
+		glow.addColorStop(0, rgba(frontColor, .11));
+		glow.addColorStop(.55, rgba(P.stageGlow, .42));
+		glow.addColorStop(1, rgba(P.bg, 0));
+		g.fillStyle = glow;
+		g.fillRect(0, 0, w, h);
+	}
+	const spread = .6 + pose.depth * .55;
+	const proj = makeProjector(w, h, pose.yaw, pose.pitch, {
+		xStretch: opts.xStretch ?? 1.58,
+		zStretch: (opts.zStretch ?? .96) * spread,
+		yStretch: opts.yStretch ?? .46,
+		fill: opts.fill ?? .64,
+		centerYOffset: opts.centerYOffset ?? .04
+	});
+	if (opts.showCage !== false) drawWireCage(g, proj, P, frontColor, opts.cageAlpha ?? .9);
+	const coverWin = windowFor(model, model.doc.repo.snapshotAt, view.span);
+	let beaconCommit = null;
+	if (opts.headSha) beaconCommit = model.commitsBySha?.get(opts.headSha) ?? model.doc.commits.find((c) => c.sha.startsWith(opts.headSha)) ?? null;
+	if (!beaconCommit) beaconCommit = model.doc.commits.at(-1) ?? ctx.focusCommit ?? null;
+	let markerSlot = -1;
+	let markerLabel = "";
+	if (beaconCommit && coverWin) {
+		const ft = model.commitTimeBySha?.get(beaconCommit.sha) ?? Date.parse(beaconCommit.time);
+		if (ft >= coverWin.startMs && ft <= coverWin.endMs) {
+			markerSlot = slotIndexForTime(coverWin, ft);
+			markerLabel = `${dateShort(ft)} · ${shortSha(beaconCommit.sha, 6)}`;
+		}
+	}
+	paintWavetable3D(g, table, proj, P, {
+		frontColor,
+		backColor: P.depth,
+		playheadColor: P.open,
+		markerColor: P.open,
+		creditWindow: coverWin,
+		creditShas: shas,
+		playheadPos: 1 - pose.wtPos,
+		showPlayhead: true,
+		breathPhase: pose.breathPhase,
+		breathAmp: 0,
+		mode: "stage",
+		pose: null,
+		markerSlot,
+		markerLabel,
+		markerPulse: .45,
+		markerOwned: true
+	});
+	g.restore();
+	return true;
+}
 /** Start the travelling highlight; the ambient frame draws it. */
 function startDepthScan() {
 	if (ctx.reducedMotion) return;
 	ctx.depthScan = performance.now();
+}
+/** Play a front-to-back amber scanner beam across the squared Stage on Cover PNG export. */
+function startCoverExportScan() {
+	if (ctx.reducedMotion) return;
+	ctx.coverScan = performance.now();
 }
 // src/core/cartridge.ts
 var CARTRIDGE_PRESETS = Object.freeze({
@@ -21876,15 +22026,17 @@ function triggerStart(targetId, extraArgs) {
 * Zero ad-hoc hex literals (all hues come strictly from `ctx.palette`),
 * zero network calls, zero `innerHTML`.
 */
-function withAlpha(hex, alpha) {
-	if (typeof hex !== "string" || !hex.startsWith("#") || hex.length < 7) return `rgba(128, 255, 200, ${alpha})`;
-	return `rgba(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}, ${alpha})`;
-}
 /**
-* Draw the repository's real 3D isometric wavetable topography into the jacket artwork frame.
+* Draw the sleeve's centerpiece artwork into the rounded hero frame:
+*   - Default (no custom art): true deterministic Stage volumetric wavetable
+*     at CANONICAL_COVER_POSE (`yaw 0`, `pitch 0.56`, `depth 100%`, `smooth 100%`).
+*   - Custom art (`artOverlay = false`, default): clean center-cropped artwork
+*     with zero unwanted wave overlap or dark veil.
+*   - Custom art (`artOverlay = true`): subtle dark veil + true volumetric Stage
+*     wavetable blended cleanly over the custom artwork.
 */
-function drawWavetableArt(g, pal, x, y, w, h, backdropImg = null) {
-	const slices = ctx.depthSlices && ctx.depthSlices.length ? ctx.depthSlices : ctx.slots && ctx.slots.length ? [{ slots: ctx.slots }] : [];
+function drawWavetableArt(g, pal, x, y, w, h, opts = {}) {
+	const { backdropImg = null, artOverlay = false, headSha = "" } = opts;
 	g.save();
 	g.beginPath();
 	g.roundRect(x, y, w, h, 14);
@@ -21894,89 +22046,44 @@ function drawWavetableArt(g, pal, x, y, w, h, backdropImg = null) {
 		const dw = backdropImg.width * scale;
 		const dh = backdropImg.height * scale;
 		g.drawImage(backdropImg, x + (w - dw) * .5, y + (h - dh) * .5, dw, dh);
-		g.fillStyle = withAlpha(pal.bg, .52);
-		g.fillRect(x, y, w, h);
+		if (artOverlay) {
+			g.fillStyle = rgba(pal.bg, .44);
+			g.fillRect(x, y, w, h);
+			g.save();
+			g.translate(x, y);
+			renderStageCoverArt(g, w, h, {
+				transparentBg: true,
+				showCage: false,
+				headSha
+			});
+			g.restore();
+		}
 	} else {
-		const rad = g.createRadialGradient(x + w * .5, y + h * .52, 18, x + w * .5, y + h * .52, w * .62);
-		rad.addColorStop(0, withAlpha(pal.ok, .16));
-		rad.addColorStop(.55, withAlpha(pal.panel, .92));
-		rad.addColorStop(1, pal.bg);
-		g.fillStyle = rad;
-		g.fillRect(x, y, w, h);
-	}
-	g.strokeStyle = withAlpha(pal.line, .45);
-	g.lineWidth = 1;
-	const gridCols = 8;
-	for (let i = 0; i <= gridCols; i++) {
-		const u = i / gridCols;
-		g.beginPath();
-		g.moveTo(x + w * (.14 + u * .72), y + h * .24);
-		g.lineTo(x + w * (.04 + u * .92), y + h * .88);
-		g.stroke();
-	}
-	const layers = Math.min(20, Math.max(1, slices.length));
-	const frontAccent = pal.open;
-	const midColor = pal.identity?.[1] || pal.okHi || pal.ok;
-	const backColor = pal.identity?.[2] || pal.depth || pal.okLow;
-	for (let li = layers - 1; li >= 0; li--) {
-		const slots = slices[slices.length > 1 ? Math.round(li / Math.max(1, layers - 1) * (slices.length - 1)) : 0]?.slots ?? [];
-		if (!slots.length) continue;
-		const t = layers > 1 ? li / (layers - 1) : 0;
-		const baseY = y + h * (.8 - t * .46);
-		const leftX = x + w * (.07 + t * .11);
-		const spanW = w * (.86 - t * .22);
-		const ampH = h * (.28 - t * .09);
-		const pts = [];
-		for (let s = 0; s < slots.length; s++) {
-			const u = slots.length > 1 ? s / (slots.length - 1) : 0;
-			const lv = (slots[s].level ?? 0) / 15;
-			const harmonic = .08 * Math.sin(u * Math.PI * 6 + li * .45) * (.25 + lv);
-			const px = leftX + u * spanW;
-			const py = baseY - (lv + harmonic) * ampH;
-			pts.push([px, py]);
+		g.save();
+		g.translate(x, y);
+		const rendered = renderStageCoverArt(g, w, h, {
+			transparentBg: false,
+			showCage: true,
+			headSha
+		});
+		g.restore();
+		if (!rendered) {
+			g.fillStyle = pal.panel;
+			g.fillRect(x, y, w, h);
 		}
-		g.beginPath();
-		g.moveTo(pts[0][0], baseY + 18);
-		for (const [px, py] of pts) g.lineTo(px, py);
-		g.lineTo(pts[pts.length - 1][0], baseY + 18);
-		g.closePath();
-		g.fillStyle = withAlpha(pal.bg, .72);
-		g.fill();
-		g.beginPath();
-		for (let i = 0; i < pts.length; i++) {
-			const [px, py] = pts[i];
-			if (i === 0) g.moveTo(px, py);
-			else {
-				const [p0x, p0y] = pts[i - 1];
-				const mx = (p0x + px) * .5;
-				const my = (p0y + py) * .5;
-				g.quadraticCurveTo(p0x, p0y, mx, my);
-			}
-		}
-		const last = pts[pts.length - 1];
-		g.lineTo(last[0], last[1]);
-		if (li === 0) {
-			g.strokeStyle = frontAccent;
-			g.lineWidth = 3.2;
-			g.shadowColor = withAlpha(frontAccent, .75);
-			g.shadowBlur = 12;
-		} else {
-			const col = t < .45 ? pal.ok : t < .75 ? midColor : backColor;
-			g.strokeStyle = withAlpha(col, .88 - t * .55);
-			g.lineWidth = Math.max(1.1, 2.2 - t * 1.1);
-			g.shadowColor = withAlpha(col, .35);
-			g.shadowBlur = li < 4 ? 6 : 0;
-		}
-		g.stroke();
-		g.shadowBlur = 0;
 	}
-	g.strokeStyle = withAlpha(pal.lineHi, .75);
+	g.strokeStyle = rgba(pal.lineHi, .72);
 	g.lineWidth = 1.5;
-	g.strokeRect(x + .75, y + .75, w - 1.5, h - 1.5);
+	g.beginPath();
+	g.roundRect(x + .75, y + .75, w - 1.5, h - 1.5, 13.5);
+	g.stroke();
 	g.restore();
 }
 /**
-* Draw AllWave's 512-bit (64-byte) L2 macro-block optical strip cleanly across the bottom edge.
+* Draw AllWave's 512-bit (64-byte) L2 macro-block optical strip cleanly across
+* the bottom edge using maximum luminance contrast (`pal.handle` on `pal.bg`)
+* so optical scan fidelity is identical across all 9 themes, cameras, printers,
+* and 4:2:0 JPEG/WebP re-encoding.
 */
 function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
 	const cols = 64;
@@ -21985,14 +22092,14 @@ function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
 	const cellH = h / rows;
 	g.fillStyle = pal.bg;
 	g.fillRect(x, y, w, h);
+	g.fillStyle = pal.handle;
 	for (let bitIdx = 0; bitIdx < 512; bitIdx++) {
-		const bit = l2Bytes[bitIdx >> 3] >> 7 - (bitIdx & 7) & 1;
+		if (!(l2Bytes[bitIdx >> 3] >> 7 - (bitIdx & 7) & 1)) continue;
 		const r = Math.floor(bitIdx / cols);
 		const c = bitIdx % cols;
-		g.fillStyle = bit ? pal.ok : withAlpha(pal.line, .25);
 		g.fillRect(x + c * cellW + .6, y + r * cellH + .6, Math.max(1, cellW - 1.2), Math.max(1, cellH - 1.2));
 	}
-	g.strokeStyle = withAlpha(pal.ok, .45);
+	g.strokeStyle = rgba(pal.ok, .55);
 	g.lineWidth = 1;
 	g.strokeRect(x, y, w, h);
 }
@@ -22000,7 +22107,7 @@ function drawOpticalL2Strip(g, pal, l2Bytes, x, y, w, h) {
 * Render the complete 1024x1024 Cover Art Jacket onto the supplied canvas.
 */
 function renderCoverJacketToCanvas(canvas, info) {
-	const { repoName = "GitWave", branch = "main", headSha = "", snapshotAt = "", preset, pages = [], fileCount = 0, backdropImg = null, embedFiles = true } = info;
+	const { repoName = "GitWave", branch = "main", headSha = "", snapshotAt = "", preset, pages = [], fileCount = 0, backdropImg = null, artOverlay = false, embedFiles = true } = info;
 	const pal = ctx.palette;
 	if (!pal) return;
 	const S = canvas.width;
@@ -22011,7 +22118,7 @@ function renderCoverJacketToCanvas(canvas, info) {
 	g.scale(scale, scale);
 	g.fillStyle = pal.bg;
 	g.fillRect(0, 0, 1024, 1024);
-	g.strokeStyle = withAlpha(pal.lineHi, .75);
+	g.strokeStyle = rgba(pal.lineHi, .75);
 	g.lineWidth = 2;
 	g.strokeRect(24, 24, 976, 976);
 	g.fillStyle = pal.ok;
@@ -22024,13 +22131,17 @@ function renderCoverJacketToCanvas(canvas, info) {
 	g.fillStyle = pal.dim;
 	g.font = "600 16px ui-monospace, \"Cascadia Mono\", Consolas, monospace";
 	g.fillText(badge, 972, 50);
-	g.strokeStyle = withAlpha(pal.line, .85);
+	g.strokeStyle = rgba(pal.line, .85);
 	g.lineWidth = 1;
 	g.beginPath();
 	g.moveTo(52, 82);
 	g.lineTo(972, 82);
 	g.stroke();
-	drawWavetableArt(g, pal, 52, 102, 920, 420, backdropImg);
+	drawWavetableArt(g, pal, 52, 102, 920, 420, {
+		backdropImg,
+		artOverlay,
+		headSha
+	});
 	g.textAlign = "left";
 	g.fillStyle = pal.text;
 	g.font = "700 44px system-ui, -apple-system, \"Segoe UI\", sans-serif";
@@ -22046,7 +22157,7 @@ function renderCoverJacketToCanvas(canvas, info) {
 	g.fillStyle = pal.dim;
 	g.font = "500 15px ui-monospace, \"Cascadia Mono\", Consolas, monospace";
 	g.fillText(`${fileCount} FILES  ·  ${pages.length} FRAMES  ·  ${formatTrackTime(est.durationSec)} AUDIO  ·  ${dateStr}`, 52, 632);
-	g.strokeStyle = withAlpha(pal.line, .85);
+	g.strokeStyle = rgba(pal.line, .85);
 	g.beginPath();
 	g.moveTo(52, 668);
 	g.lineTo(972, 668);
@@ -22160,6 +22271,9 @@ var previewTab = "frames";
 var previewZoom1to1 = false;
 var coverBackdropImg = null;
 var coverBackdropName = "";
+var coverArtOverlay = false;
+var savedCoverPose = null;
+var lastCoverTheme = "";
 var outputDir = "";
 var outputDirLoaded = false;
 var includePreamble = true;
@@ -22238,6 +22352,10 @@ function syncCartridgeDeck() {
 	}
 	const previewBtn = document.getElementById("wavBtn");
 	if (previewBtn instanceof HTMLButtonElement) previewBtn.setAttribute("aria-pressed", modalOpen ? "true" : "false");
+	if (modalOpen && previewTab === "cover" && ctx.paletteTheme && ctx.paletteTheme !== lastCoverTheme) {
+		lastCoverTheme = ctx.paletteTheme;
+		renderCartridgeModal();
+	}
 }
 function activePreviewFile() {
 	if (ctx.diffTarget === "file" && ctx.diffFile && !ctx.diffFile.endsWith("/") && ctx.filePreview && !ctx.filePreview.loading && !ctx.filePreview.binary && typeof ctx.filePreview.content === "string") return {
@@ -22561,6 +22679,49 @@ async function runBounce(singleFilePath = null) {
 		renderCartridgeModal();
 	}
 }
+function engageCoverPose(instant = false) {
+	if (!ctx.view) return;
+	if (!savedCoverPose) savedCoverPose = {
+		mode: ctx.browserOpen ? "browser" : !ctx.view.depth ? "calendar" : ctx.view.rack ? "rack" : "stage",
+		diffOpen: Boolean(ctx.diffOpen),
+		yaw: ctx.camera.yaw,
+		pitch: ctx.camera.pitch,
+		targetYaw: ctx.camera.targetYaw,
+		targetPitch: ctx.camera.targetPitch,
+		depth: ctx.stageParams.depth,
+		smooth: ctx.stageParams.smooth,
+		pos: ctx.stageParams.pos
+	};
+	if (ctx.diffOpen) ctx.diffOpen = false;
+	if (!ctx.view.depth || ctx.view.rack || ctx.browserOpen) setUiMode("stage");
+	ctx.camera.targetYaw = CANONICAL_COVER_POSE.yaw;
+	ctx.camera.targetPitch = CANONICAL_COVER_POSE.pitch;
+	if (instant || ctx.reducedMotion) {
+		ctx.camera.yaw = CANONICAL_COVER_POSE.yaw;
+		ctx.camera.pitch = CANONICAL_COVER_POSE.pitch;
+	}
+	ctx.stageParams.depth = CANONICAL_COVER_POSE.depth;
+	ctx.stageParams.smooth = CANONICAL_COVER_POSE.smooth;
+	ctx.stageParams.pos = CANONICAL_COVER_POSE.wtPos;
+	requestRender();
+}
+function restoreCoverPose() {
+	if (!savedCoverPose) return;
+	const prev = savedCoverPose;
+	savedCoverPose = null;
+	ctx.camera.targetYaw = prev.targetYaw;
+	ctx.camera.targetPitch = prev.targetPitch;
+	if (ctx.reducedMotion) {
+		ctx.camera.yaw = prev.yaw;
+		ctx.camera.pitch = prev.pitch;
+	}
+	ctx.stageParams.depth = prev.depth;
+	ctx.stageParams.smooth = prev.smooth;
+	ctx.stageParams.pos = prev.pos;
+	if (prev.mode !== "stage") setUiMode(prev.mode);
+	if (prev.diffOpen) ctx.diffOpen = true;
+	requestRender();
+}
 async function exportCoverJacket() {
 	if (bouncing) return;
 	await ensureScopeFiles();
@@ -22573,6 +22734,7 @@ async function exportCoverJacket() {
 		snapshotAt: ctx.doc?.repo.snapshotAt ?? ""
 	};
 	try {
+		startCoverExportScan();
 		const pngBytes = await buildCoverJacketPngBytes({
 			repoName: meta.repoName,
 			branch: meta.branch,
@@ -22583,6 +22745,7 @@ async function exportCoverJacket() {
 			fileCount: cachedFiles.length,
 			files: cachedFiles,
 			backdropImg: coverBackdropImg,
+			artOverlay: coverArtOverlay,
 			embedRecall,
 			embedFiles: embedRecall
 		});
@@ -22610,7 +22773,7 @@ async function exportCoverJacket() {
 		} else downloadBlob(defaultName, pngBytes, "image/png");
 		const kb = (pngBytes.length / 1024).toFixed(0);
 		bounceStatus = `Saved ${savedFullPath} (${kb} KB · GWAV + AQLX + ${cachedFiles.length} files embedded)`;
-		startGesture("commit", { detail: `${defaultName} (offline jacket)` });
+		if (!savedCoverPose) startGesture("commit", { detail: `${defaultName} (offline jacket)` });
 		setAgent({
 			activity: "idle",
 			task: `Exported ${defaultName}`
@@ -22622,18 +22785,21 @@ async function exportCoverJacket() {
 		renderCartridgeModal();
 	}
 }
-function openCartridgeModal() {
+function openCartridgeModal(tab = null, opts = {}) {
 	modalOpen = true;
+	if (tab === "cover" || tab === "frames") previewTab = tab;
 	bounceStatus = "";
 	bounceProgress = 0;
 	syncCartridgeDeck();
 	cachedScopeKey = "";
+	if (previewTab === "cover") engageCoverPose(Boolean(opts?.instant));
 	Promise.all([ensureOutputDir(), ensureScopeFiles()]).then(() => renderCartridgeModal());
 	renderCartridgeModal();
 }
 function closeCartridgeModal() {
 	if (!modalOpen) return;
 	modalOpen = false;
+	restoreCoverPose();
 	const elModal = document.getElementById("wavModal");
 	if (elModal) elModal.hidden = true;
 	syncCartridgeDeck();
@@ -22736,6 +22902,8 @@ function renderCartridgeModal() {
 		tBtn.textContent = tb.label;
 		tBtn.addEventListener("click", () => {
 			previewTab = tb.id;
+			if (previewTab === "cover") engageCoverPose();
+			else restoreCoverPose();
 			renderCartridgeModal();
 		});
 		tabBar.appendChild(tBtn);
@@ -22926,6 +23094,7 @@ function renderCartridgeModal() {
 		coverCanvas.className = "wav-cover-canvas";
 		coverCanvas.width = 512;
 		coverCanvas.height = 512;
+		lastCoverTheme = ctx.paletteTheme || "";
 		renderCoverJacketToCanvas(coverCanvas, {
 			repoName: meta.repoName,
 			branch: meta.branch,
@@ -22935,6 +23104,7 @@ function renderCartridgeModal() {
 			pages,
 			fileCount: cachedFiles.length,
 			backdropImg: coverBackdropImg,
+			artOverlay: coverArtOverlay,
 			embedFiles: embedRecall
 		});
 		coverWrap.appendChild(coverCanvas);
@@ -22961,11 +23131,21 @@ function renderCartridgeModal() {
 		artBtn.type = "button";
 		artBtn.className = "op op-xs";
 		artBtn.textContent = coverBackdropName ? `Art: ${coverBackdropName}` : "Custom artwork…";
-		artBtn.title = "Blend a custom image behind the 3D wavetable centerpiece";
+		artBtn.title = "Replace or blend custom artwork inside the cover art viewport";
 		artBtn.addEventListener("click", () => artInput.click());
 		artRow.appendChild(artInput);
 		artRow.appendChild(artBtn);
 		if (coverBackdropImg) {
+			const overlayBtn = document.createElement("button");
+			overlayBtn.type = "button";
+			overlayBtn.className = coverArtOverlay ? "op op-xs is-active" : "op op-xs";
+			overlayBtn.textContent = coverArtOverlay ? "Wave overlay: on" : "Wave overlay: off";
+			overlayBtn.title = "Toggle blending the canonical 3D wavetable over your custom artwork";
+			overlayBtn.addEventListener("click", () => {
+				coverArtOverlay = !coverArtOverlay;
+				renderCartridgeModal();
+			});
+			artRow.appendChild(overlayBtn);
 			const clearArt = document.createElement("button");
 			clearArt.type = "button";
 			clearArt.className = "op op-xs";
@@ -22973,6 +23153,7 @@ function renderCartridgeModal() {
 			clearArt.addEventListener("click", () => {
 				coverBackdropImg = null;
 				coverBackdropName = "";
+				coverArtOverlay = false;
 				renderCartridgeModal();
 			});
 			artRow.appendChild(clearArt);
@@ -23820,6 +24001,7 @@ try {
 	initDesktopBridge();
 	document.body.dataset.ready = "true";
 	if (params.has("help")) openHelp();
+	if (params.has("cover")) openCartridgeModal("cover", { instant: staticMode });
 	if (params.has("menu")) document.getElementById("themeBtn")?.click();
 	if (params.has("tour") && params.get("tour") !== "0") {
 		const idx = Number(params.get("chapter")) || 0;

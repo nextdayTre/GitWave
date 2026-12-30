@@ -265,6 +265,20 @@ export interface CameraState {
 }
 
 /**
+ * Deterministic front-facing Stage pose used for Cover Jacket renders and the
+ * Cover Art preview glide: dead-center symmetrical yaw, classic elevation, full
+ * depth & smooth sculpt, playhead anchored at HEAD (wtPos = 1).
+ */
+export const CANONICAL_COVER_POSE = Object.freeze({
+  yaw: 0,
+  pitch: 0.56,
+  depth: 1,
+  smooth: 1,
+  wtPos: 1,
+  breathPhase: 0,
+});
+
+/**
  * One live gesture on the stage. The clock lives here, not in the renderer, so
  * a capture can pin `frozenT` and the same frame reproduces exactly.
  */
@@ -289,6 +303,8 @@ export interface AppContext {
   depthPhase: number;
   lfoDir: number;
   depthScan: number;
+  /** Timestamp (`performance.now()`) of the Cover PNG export scanner sweep (-1 when idle). */
+  coverScan: number;
   /** Ambient render clock (seconds) for the fluid 3D surfaces. */
   morph: number;
   /** Smoothly damped WT POS [0..1] for fluid visual glide without adding latency. */
@@ -388,6 +404,7 @@ export const ctx: AppContext = {
   depthPhase: 0,
   lfoDir: 1,
   depthScan: -1,
+  coverScan: -1,
   morph: 0,
   smoothWtPos: null,
   isTransportTick: false,
@@ -748,6 +765,17 @@ export function getState() {
     depth: view.depth,
     query: view.query,
     rack: view.rack,
+    camera: {
+      yaw: Number(ctx.camera.yaw.toFixed(4)),
+      pitch: Number(ctx.camera.pitch.toFixed(4)),
+      targetYaw: Number(ctx.camera.targetYaw.toFixed(4)),
+      targetPitch: Number(ctx.camera.targetPitch.toFixed(4)),
+    },
+    stage: {
+      pos: ctx.stageParams.pos,
+      depth: Number(ctx.stageParams.depth.toFixed(3)),
+      smooth: Number(ctx.stageParams.smooth.toFixed(3)),
+    },
     modules: view.modules.map((module) => ({
       name: module.name,
       query: module.query,

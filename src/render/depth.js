@@ -13,7 +13,7 @@
  * Pure 2D canvas, cached wavetable synthesis, zero libraries, zero hex literals.
  */
 
-import { ctx, currentGesturePose, getOscParams, oscillators, setView, signatureColor } from "../app.ts";
+import { CANONICAL_COVER_POSE, ctx, currentGesturePose, getOscParams, oscillators, setView, signatureColor } from "../app.ts";
 import { defaultAgentConfig, evaluateAgentSlice } from "../core/agent.ts";
 import { slotAtX, slotGeometry, slotX } from "../core/geometry.ts";
 import { mergeMarkers } from "../core/refs.ts";
@@ -1083,6 +1083,61 @@ export function drawDepth(forceScope = false, hinge = null) {
     }
   }
 
+  /* Cover PNG export scanner sweep (glowing amber curtain from front to back) */
+  if (ctx.coverScan >= 0) {
+    const progress = (performance.now() - ctx.coverScan) / 920;
+    if (progress >= 1) {
+      ctx.coverScan = -1;
+    } else {
+      const zc = -1 + progress * 2;
+      const tailZ = Math.max(-1, zc - 0.24);
+      const env = Math.sin(progress * Math.PI);
+      const a0 = proj(-1, 0, zc);
+      const a1 = proj(1, 0, zc);
+      const b0 = proj(-1, 0, tailZ);
+      const b1 = proj(1, 0, tailZ);
+      const top0 = proj(-1, 0.85, zc);
+      const top1 = proj(1, 0.85, zc);
+
+      g.save();
+      g.beginPath();
+      g.moveTo(b0.x, b0.y);
+      g.lineTo(b1.x, b1.y);
+      g.lineTo(a1.x, a1.y);
+      g.lineTo(a0.x, a0.y);
+      g.closePath();
+      g.fillStyle = rgba(P.open, 0.18 * env);
+      g.fill();
+
+      g.strokeStyle = rgba(P.open, 0.85 * env);
+      g.lineWidth = 2.4;
+      g.shadowColor = rgba(P.open, 0.75 * env);
+      g.shadowBlur = 12;
+      g.beginPath();
+      g.moveTo(a0.x, a0.y);
+      g.lineTo(a1.x, a1.y);
+      g.stroke();
+
+      g.shadowBlur = 0;
+      g.strokeStyle = rgba(P.handle, 0.72 * env);
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(a0.x, a0.y);
+      g.lineTo(a1.x, a1.y);
+      g.stroke();
+
+      g.strokeStyle = rgba(P.open, 0.45 * env);
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(a0.x, a0.y);
+      g.lineTo(top0.x, top0.y);
+      g.moveTo(a1.x, a1.y);
+      g.lineTo(top1.x, top1.y);
+      g.stroke();
+      g.restore();
+    }
+  }
+
   /* Empty state message */
   if (table.empty) {
     g.save();
@@ -1756,8 +1811,123 @@ export function initDepthOrbit() {
   });
 }
 
+/**
+ * Render the canonical, deterministic Stage 3D volumetric wavetable into any
+ * 2D canvas context (used by Cover Jacket PNG export & preview).
+ *
+ * Uses the exact same wavetable synthesizer, wireframe cage, and projector as
+ * `drawDepth` — never reads live mouse hover, camera orbit drift, or gestures —
+ * so identical repository state produces an identical sleeve every time.
+ */
+export function renderStageCoverArt(g, w, h, opts = {}) {
+  if (!g || !ctx.model || !ctx.view || !ctx.palette || !ctx.metric) return false;
+  const P = ctx.palette;
+  const model = ctx.model;
+  const view = ctx.view;
+  const shas = opts.shas !== undefined ? opts.shas : ctx.search.shas;
+  const stableCeiling = getCachedCeiling(model, view.span, view.query, shas);
+  const frontColor = ctx.metric.color;
+
+  const pose = CANONICAL_COVER_POSE;
+  const table = getCachedTable(
+    model,
+    view,
+    shas,
+    stableCeiling,
+    56,
+    112,
+    pose.smooth,
+    view.query || ctx.metric.label,
+    true
+  );
+
+  g.save();
+  if (!opts.transparentBg) {
+    g.fillStyle = P.bg;
+    g.fillRect(0, 0, w, h);
+
+    const glow = g.createRadialGradient(
+      w * 0.5,
+      h * 0.5,
+      12,
+      w * 0.5,
+      h * 0.5,
+      Math.max(w, h) * 0.56
+    );
+    glow.addColorStop(0, rgba(frontColor, 0.11));
+    glow.addColorStop(0.55, rgba(P.stageGlow, 0.42));
+    glow.addColorStop(1, rgba(P.bg, 0));
+    g.fillStyle = glow;
+    g.fillRect(0, 0, w, h);
+  }
+
+  const spread = 0.6 + pose.depth * 0.55;
+  const proj = makeProjector(w, h, pose.yaw, pose.pitch, {
+    xStretch: opts.xStretch ?? 1.58,
+    zStretch: (opts.zStretch ?? 0.96) * spread,
+    yStretch: opts.yStretch ?? 0.46,
+    fill: opts.fill ?? 0.64,
+    centerYOffset: opts.centerYOffset ?? 0.04,
+  });
+
+  if (opts.showCage !== false) {
+    drawWireCage(g, proj, P, frontColor, opts.cageAlpha ?? 0.9);
+  }
+
+  /* Pin the HEAD commit beacon cleanly on the front (now) slice */
+  const coverWin = windowFor(model, model.doc.repo.snapshotAt, view.span);
+  let beaconCommit = null;
+  if (opts.headSha) {
+    beaconCommit =
+      model.commitsBySha?.get(opts.headSha) ??
+      model.doc.commits.find((c) => c.sha.startsWith(opts.headSha)) ??
+      null;
+  }
+  if (!beaconCommit) {
+    beaconCommit = model.doc.commits.at(-1) ?? ctx.focusCommit ?? null;
+  }
+
+  let markerSlot = -1;
+  let markerLabel = "";
+  if (beaconCommit && coverWin) {
+    const ft = model.commitTimeBySha?.get(beaconCommit.sha) ?? Date.parse(beaconCommit.time);
+    if (ft >= coverWin.startMs && ft <= coverWin.endMs) {
+      markerSlot = slotIndexForTime(coverWin, ft);
+      markerLabel = `${dateShort(ft)} · ${shortSha(beaconCommit.sha, 6)}`;
+    }
+  }
+
+  paintWavetable3D(g, table, proj, P, {
+    frontColor,
+    backColor: P.depth,
+    playheadColor: P.open,
+    markerColor: P.open,
+    creditWindow: coverWin,
+    creditShas: shas,
+    playheadPos: 1 - pose.wtPos,
+    showPlayhead: true,
+    breathPhase: pose.breathPhase,
+    breathAmp: 0,
+    mode: "stage",
+    pose: null,
+    markerSlot,
+    markerLabel,
+    markerPulse: 0.45,
+    markerOwned: true,
+  });
+
+  g.restore();
+  return true;
+}
+
 /** Start the travelling highlight; the ambient frame draws it. */
 export function startDepthScan() {
   if (ctx.reducedMotion) return;
   ctx.depthScan = performance.now();
+}
+
+/** Play a front-to-back amber scanner beam across the squared Stage on Cover PNG export. */
+export function startCoverExportScan() {
+  if (ctx.reducedMotion) return;
+  ctx.coverScan = performance.now();
 }

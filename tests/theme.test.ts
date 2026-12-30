@@ -44,6 +44,7 @@ test("theme: text, secondary text and tertiary labels meet their contrast tiers"
   for (const theme of THEME_IDS) {
     const t = THEMES[theme].tokens;
     assert.ok(contrastRatio(t.text, t.bg) >= 7, `${theme} text vs bg`);
+    assert.ok(contrastRatio(t.handle, t.bg) >= 12, `${theme} handle vs bg (L2 optical strip)`);
     assert.ok(contrastRatio(t.dim, t.panel) >= 4.5, `${theme} dim vs panel`);
     assert.ok(contrastRatio(t.dimmer, t.panel) >= 3, `${theme} dimmer vs panel`);
     for (const color of [t.ok, t.open, t.risk, t.agent, t.review, ...THEMES[theme].identity]) {
@@ -94,6 +95,7 @@ test("theme: the canvas renderers introduce no ad-hoc hues", () => {
     "../src/render/depth.js",
     "../src/render/rack.js",
     "../src/ui/agent-pod.js",
+    "../src/ui/cover-jacket.js",
   ]) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(source), `${file} contains a hex colour`);

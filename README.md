@@ -159,6 +159,21 @@ The preview is twelve frozen phases — six of `clone`, six of `merge`:
 |---|---|---|
 | ![clone](docs/screenshots/gesture-clone.png) | ![merge](docs/screenshots/gesture-merge.png) | ![conflict](docs/screenshots/gesture-conflict.png) |
 
+## Persistent Synthesis & Soundloading
+
+GitWave can also bounce a file, curated repository bundle, or commit history into two
+offline, non-executable artifacts: a playable **48 kHz / 24-bit Spectral WAV cartridge**
+(`.wav`) and a **1024×1024 Offline Cover Jacket** (`.png`) with embedded `GWAV`, `AQLX`,
+and `GWFS` chunks for instant drag-and-drop reboot.
+
+Instead of a network **download**, a **Soundload** transfers code through open air as
+sound. Put a smartphone in **airplane mode**, open any live spectrogram app (and screen-record
+if you want to keep it), and play a bounced GitWave cartridge out of a speaker — the
+source code scrolls across the screen directly out of the audio spectrum with zero Wi-Fi,
+Bluetooth, cables, or proprietary decoder.
+
+Full philosophy and architecture: [docs/PERSISTENT-SYNTHESIS.md](docs/PERSISTENT-SYNTHESIS.md).
+
 ## The demo
 
 The bundled history is **Orbit Notes**, a deterministic fictional repository spanning
