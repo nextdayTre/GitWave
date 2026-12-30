@@ -4,6 +4,7 @@ import {
   CARTRIDGE_PRESETS,
   FONT_5X7,
   L2_BYTES,
+  buildCartridgeFilename,
   buildCartridgePages,
   buildCartridgeTracklist,
   buildLinearFreqGrid,
@@ -197,4 +198,43 @@ test("cartridge: GWFS source bundle validates paths, CRC16, and gzip round-trips
   /* Corrupt CRC is rejected */
   const tampered = JSON.stringify({ ...bundle, crc16: "0000" });
   assert.equal(parseCartridgeFileBundle(tampered), null);
+});
+
+test("cartridge: export filenames pair .png and .wav by repo, date, sha, and rendered subject", () => {
+  const base = {
+    repoName: "ThankYouGlobe",
+    snapshotAt: "2026-12-30T11:15:42Z",
+    headSha: "ed3c513999999999999999999999999999999999",
+  };
+  assert.equal(
+    buildCartridgeFilename({ ...base, scope: "repo", ext: "png" }),
+    "thankyouglobe-2026-12-30-ed3c513-archive.png"
+  );
+  assert.equal(
+    buildCartridgeFilename({ ...base, scope: "repo", ext: "wav" }),
+    "thankyouglobe-2026-12-30-ed3c513-archive.wav"
+  );
+  assert.equal(
+    buildCartridgeFilename({ ...base, scope: "file", filePath: "docs/README.md", ext: "png" }),
+    "thankyouglobe-2026-12-30-ed3c513-readme.png"
+  );
+  assert.equal(
+    buildCartridgeFilename({ ...base, scope: "file", filePath: "docs/README.md", ext: "wav" }),
+    "thankyouglobe-2026-12-30-ed3c513-readme.wav"
+  );
+  assert.equal(
+    buildCartridgeFilename({ ...base, scope: "history", ext: "png" }),
+    "thankyouglobe-2026-12-30-ed3c513-history.png"
+  );
+  assert.equal(
+    buildCartridgeFilename({
+      repoName: "My New Repo",
+      snapshotAt: "2026-12-30T00:00:00Z",
+      headSha: "",
+      scope: "file",
+      filePath: ".gitignore",
+      ext: "wav",
+    }),
+    "my-new-repo-2026-12-30-gitignore.wav"
+  );
 });

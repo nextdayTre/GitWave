@@ -15419,6 +15419,35 @@ async function decompressTextPayload(encoded) {
 	if (encoded.startsWith("raw:")) return encoded.slice(4);
 	return encoded;
 }
+function slugFilenamePart(raw, fallback = "gitwave") {
+	return String(raw || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || fallback;
+}
+function fileStemPart(filePath) {
+	const base = String(filePath || "").split(/[\\/]/).pop() || "";
+	const dot = base.lastIndexOf(".");
+	return slugFilenamePart(dot > 0 ? base.slice(0, dot) : base, "file");
+}
+/**
+* Build a deterministic, chronologically sortable, record+sleeve paired
+* filename: `{repo}-{YYYY-MM-DD}-{sha7}-{subject}.{ext}`.
+*
+* Examples:
+*   - repo scope:    `thankyouglobe-2026-12-30-ed3c513-archive.png` / `.wav`
+*   - file scope:    `thankyouglobe-2026-12-30-ed3c513-readme.png`  / `.wav`
+*   - history scope: `thankyouglobe-2026-12-30-ed3c513-history.png` / `.wav`
+*/
+function buildCartridgeFilename(params) {
+	const repoSlug = slugFilenamePart(params.repoName || "gitwave", "gitwave");
+	const dateMatch = String(params.snapshotAt || "").match(/^(\d{4}-\d{2}-\d{2})/);
+	const datePart = dateMatch ? dateMatch[1] : "";
+	const shaClean = String(params.headSha || "").trim().toLowerCase().replace(/[^a-f0-9]/g, "").slice(0, 7);
+	const subject = params.scope === "file" && params.filePath ? fileStemPart(params.filePath) : params.scope === "history" ? "history" : "archive";
+	const parts = [repoSlug];
+	if (datePart) parts.push(datePart);
+	if (shaClean) parts.push(shaClean);
+	parts.push(subject);
+	return `${parts.join("-")}.${params.ext}`;
+}
 // src/desktop.ts
 /**
 * desktop.ts — zero-network Tauri 2 native desktop bridge adapter.
@@ -22548,8 +22577,22 @@ function downloadBlob(filename, bytes, mime) {
 	link.remove();
 	setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
-function slugName(raw) {
-	return (raw || "gitwave").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "gitwave";
+function currentExportFilename(ext, opts = {}) {
+	const meta = cachedMeta ?? {
+		repoName: ctx.liveSync?.repoName ?? ctx.doc?.repo.name ?? "GitWave",
+		headSha: ctx.focusCommit?.sha ?? ctx.doc?.commits.at(-1)?.sha ?? "",
+		snapshotAt: ctx.doc?.repo.snapshotAt ?? ""
+	};
+	const filePath = opts.singleFilePath ?? (scope === "file" && cachedFiles.length === 1 ? cachedFiles[0].path : null);
+	const effectiveScope = filePath ? "file" : scope;
+	return buildCartridgeFilename({
+		repoName: meta.repoName,
+		snapshotAt: meta.snapshotAt || ctx.doc?.repo.snapshotAt || "",
+		headSha: meta.headSha || ctx.doc?.commits.at(-1)?.sha || "",
+		scope: effectiveScope,
+		filePath,
+		ext
+	});
 }
 async function runBounce(singleFilePath = null) {
 	if (bouncing) return;
@@ -22564,7 +22607,8 @@ async function runBounce(singleFilePath = null) {
 	const meta = cachedMeta ?? {
 		repoName: ctx.doc?.repo.name ?? "GitWave",
 		branch: ctx.liveSync?.headRef ?? "main",
-		headSha: ""
+		headSha: ctx.doc?.commits.at(-1)?.sha ?? "",
+		snapshotAt: ctx.doc?.repo.snapshotAt ?? ""
 	};
 	const targetLabel = singleFilePath ? singleFilePath.split("/").pop() || singleFilePath : meta.repoName;
 	bouncing = true;
@@ -22628,7 +22672,7 @@ async function runBounce(singleFilePath = null) {
 			headSha: meta.headSha,
 			gitwaveSnapshotJson: snapshotJson
 		});
-		const defaultName = `${slugName(targetLabel)}-${preset.id}.wav`;
+		const defaultName = currentExportFilename("wav", { singleFilePath });
 		let savedFullPath = defaultName;
 		if (isDesktopRuntime()) {
 			const dir = await ensureOutputDir();
@@ -22749,7 +22793,7 @@ async function exportCoverJacket() {
 			embedRecall,
 			embedFiles: embedRecall
 		});
-		const defaultName = `${slugName(meta.repoName)}-cover.png`;
+		const defaultName = currentExportFilename("png");
 		let savedFullPath = defaultName;
 		if (isDesktopRuntime()) {
 			const dir = await ensureOutputDir();
@@ -23164,7 +23208,7 @@ function renderCartridgeModal() {
 		previewSec.appendChild(coverWrap);
 	}
 	host.appendChild(previewSec);
-	const expectedFile = `${slugName(scope === "file" && cachedFiles.length === 1 ? cachedFiles[0].path.split("/").pop() || cachedFiles[0].path : cachedMeta?.repoName ?? ctx.doc?.repo.name ?? "gitwave")}-${preset.id}.wav`;
+	const expectedFile = currentExportFilename(previewTab === "cover" ? "png" : "wav");
 	const destSec = el$1("div", "wav-dest-box");
 	const destTop = el$1("div", "wav-dest-top");
 	destTop.appendChild(el$1("span", "wav-label", "OUTPUT FOLDER"));

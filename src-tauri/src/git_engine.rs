@@ -2091,11 +2091,35 @@ pub fn sanitize_export_filename(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn unique_export_path(dir: &Path, filename: &str) -> PathBuf {
+    let first = dir.join(filename);
+    if !first.exists() {
+        return first;
+    }
+    let path = Path::new(filename);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
+    let ext = path.extension().and_then(|e| e.to_str());
+    for n in 2..=9999 {
+        let candidate = match ext {
+            Some(e) if !e.is_empty() => dir.join(format!("{stem}-{n}.{e}")),
+            _ => dir.join(format!("{stem}-{n}")),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
 pub fn write_export_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, String> {
     let clean = sanitize_export_filename(filename)?;
     fs::create_dir_all(dir).map_err(|e| format!("failed to create export folder: {e}"))?;
-    let target = dir.join(&clean);
-    fs::write(&target, bytes).map_err(|e| format!("failed to write {}: {e}", clean))?;
+    let target = unique_export_path(dir, &clean);
+    let target_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&clean);
+    fs::write(&target, bytes).map_err(|e| format!("failed to write {}: {e}", target_name))?;
     Ok(normalize_path_str(&target))
 }
 

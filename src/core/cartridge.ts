@@ -1147,3 +1147,59 @@ export async function decompressTextPayload(encoded: string): Promise<string> {
   if (encoded.startsWith("raw:")) return encoded.slice(4);
   return encoded;
 }
+
+/* ---- Deterministic Paired Export Filenames (.png & .wav) ----------------- */
+
+export function slugFilenamePart(raw: string, fallback = "gitwave"): string {
+  const s = String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return s || fallback;
+}
+
+export function fileStemPart(filePath: string): string {
+  const base = String(filePath || "").split(/[\\/]/).pop() || "";
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return slugFilenamePart(stem, "file");
+}
+
+/**
+ * Build a deterministic, chronologically sortable, record+sleeve paired
+ * filename: `{repo}-{YYYY-MM-DD}-{sha7}-{subject}.{ext}`.
+ *
+ * Examples:
+ *   - repo scope:    `thankyouglobe-2026-12-30-ed3c513-archive.png` / `.wav`
+ *   - file scope:    `thankyouglobe-2026-12-30-ed3c513-readme.png`  / `.wav`
+ *   - history scope: `thankyouglobe-2026-12-30-ed3c513-history.png` / `.wav`
+ */
+export function buildCartridgeFilename(params: {
+  repoName?: string;
+  snapshotAt?: string;
+  headSha?: string;
+  scope: "repo" | "file" | "history";
+  filePath?: string | null;
+  ext: "png" | "wav";
+}): string {
+  const repoSlug = slugFilenamePart(params.repoName || "gitwave", "gitwave");
+  const dateMatch = String(params.snapshotAt || "").match(/^(\d{4}-\d{2}-\d{2})/);
+  const datePart = dateMatch ? dateMatch[1] : "";
+  const shaClean = String(params.headSha || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-f0-9]/g, "")
+    .slice(0, 7);
+  const subject =
+    params.scope === "file" && params.filePath
+      ? fileStemPart(params.filePath)
+      : params.scope === "history"
+        ? "history"
+        : "archive";
+
+  const parts = [repoSlug];
+  if (datePart) parts.push(datePart);
+  if (shaClean) parts.push(shaClean);
+  parts.push(subject);
+  return `${parts.join("-")}.${params.ext}`;
+}
